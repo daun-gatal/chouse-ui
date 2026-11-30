@@ -162,6 +162,53 @@ describe("Explorer Routes", () => {
             const body = await res.json();
             expect(body.data.name).toBe("t1");
         });
+
+        it("opens a table in a database whose name needs quoting", async () => {
+            mockGetTableDetails.mockResolvedValue({ name: "t1" });
+
+            const res = await app.request("/explorer/table/my-db/t1", {
+                headers: { "Authorization": "Bearer token" }
+            });
+
+            expect(res.status).toBe(200);
+            expect(mockGetTableDetails).toHaveBeenCalledWith("my-db", "t1");
+            expect(mockCheckTableAccess).toHaveBeenCalledWith("user1", true, "my-db", "t1", "conn1");
+        });
+
+        it("rejects a name with a control character", async () => {
+            const res = await app.request("/explorer/table/a%0Ab/t1", {
+                headers: { "Authorization": "Bearer token" }
+            });
+
+            expect(res.status).toBe(400);
+            const body = await res.json();
+            expect(body.error.code).toBe("INVALID_INPUT");
+            expect(mockGetTableDetails).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("GET /explorer/table/:database/:table/sample", () => {
+        it("samples a table in a database whose name needs quoting", async () => {
+            mockGetTableSample.mockResolvedValue({ data: [], meta: [], rows: 0 });
+
+            const res = await app.request("/explorer/table/my-db/my%20table/sample?limit=5", {
+                headers: { "Authorization": "Bearer token" }
+            });
+
+            expect(res.status).toBe(200);
+            expect(mockGetTableSample).toHaveBeenCalledWith("my-db", "my table", 5);
+        });
+
+        it("still checks data access for the table", async () => {
+            mockCheckTableAccess.mockResolvedValue(false);
+
+            const res = await app.request("/explorer/table/my-db/t1/sample", {
+                headers: { "Authorization": "Bearer token", "X-Test-Non-Admin": "1" }
+            });
+
+            expect(res.status).toBe(403);
+            expect(mockGetTableSample).not.toHaveBeenCalled();
+        });
     });
 
     describe("POST /explorer/database", () => {

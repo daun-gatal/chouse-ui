@@ -15,7 +15,7 @@ import {
 import { explorerApi, metricsApi, savedQueriesApi, queryApi, configApi } from '@/api';
 import { useCanReadStatementLogs } from './useCanReadStatementLogs';
 import { log as appLog } from '@/lib/log';
-import { escapeQualifiedIdentifier } from '@/helpers/sqlUtils';
+import { quoteIdentifier } from '@/helpers/sqlUtils';
 import { useAuthStore } from '@/stores';
 import { withSchemaOverride } from '@/lib/schemaPreflight';
 import type {
@@ -476,9 +476,9 @@ export function useTableSchema(
   return useQuery({
     queryKey: ['tableSchema', database, table] as const,
     queryFn: async () => {
-      // Validate and escape identifiers to prevent SQL injection
-      const escapedTable = escapeQualifiedIdentifier([database, table]);
-      const result = await queryApi.executeQuery(`DESCRIBE TABLE ${escapedTable}`);
+      // Quote the names: they come from the explorer tree, so they may be any
+      // name ClickHouse accepts (e.g. `my-db`).
+      const result = await queryApi.executeQuery(`DESCRIBE TABLE ${quoteIdentifier(database)}.${quoteIdentifier(table)}`);
       return result.data as Array<{
         name: string;
         type: string;

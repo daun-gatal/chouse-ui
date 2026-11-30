@@ -27,6 +27,7 @@ import type {
 import { AppError } from "../types";
 import { mutationCountStatement, type ParsedMutation } from "./ddlSimulator";
 import { logger } from "../utils/logger";
+import { quoteIdentifier } from "../utils/sqlIdentifier";
 import { activeQueryObserver, jsonSize, reportQuery } from "./queryObserver";
 
 // ============================================
@@ -804,8 +805,9 @@ export class ClickHouseService {
             formatReadableSize(total_bytes) as total_bytes,
             create_table_query
           FROM system.tables 
-          WHERE database = '${database}' AND name = '${table}'
+          WHERE database = {database:String} AND name = {table:String}
         `,
+        query_params: { database, table },
       });
       const tableInfoResponse = await tableInfoResult.json() as JsonResponse<{
         database: string;
@@ -826,9 +828,10 @@ export class ClickHouseService {
             default_expression,
             comment
           FROM system.columns 
-          WHERE database = '${database}' AND table = '${table}'
+          WHERE database = {database:String} AND table = {table:String}
           ORDER BY position
         `,
+        query_params: { database, table },
       });
       const columnsResponse = await columnsResult.json() as JsonResponse<ColumnInfo>;
 
@@ -848,7 +851,9 @@ export class ClickHouseService {
   }
 
   async getTableSample(database: string, table: string, limit: number = 100): Promise<QueryResult> {
-    return this.executeQuery(`SELECT * FROM ${database}.${table} LIMIT ${limit}`);
+    // Names may need quoting (e.g. `my-db`); the limit must be a plain integer.
+    const rows = Number.isInteger(limit) && limit > 0 ? limit : 100;
+    return this.executeQuery(`SELECT * FROM ${quoteIdentifier(database)}.${quoteIdentifier(table)} LIMIT ${rows}`);
   }
 
   // ============================================

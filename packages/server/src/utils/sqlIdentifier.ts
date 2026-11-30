@@ -91,6 +91,37 @@ export function escapeQualifiedIdentifier(identifiers: string[]): string {
   return identifiers.map(escapeIdentifier).join('.');
 }
 
+/** Longest database or table name accepted for an existing object (ClickHouse's own limit is lower). */
+const MAX_OBJECT_NAME_LENGTH = 255;
+
+/**
+ * True when `name` can name an existing database or table: a non-empty string
+ * of at most 255 characters with no control characters. Unlike
+ * validateIdentifier it accepts names ClickHouse allows when quoted, such as
+ * `my-db` or `my table`. Only use it for names that are then
+ * passed through quoteIdentifier or a query parameter, never interpolated raw.
+ */
+export function isValidObjectName(name: unknown): name is string {
+  if (typeof name !== 'string') return false;
+  if (name.length < 1 || name.length > MAX_OBJECT_NAME_LENGTH) return false;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+/**
+ * Quote any name as a ClickHouse identifier. Unlike escapeIdentifier it never
+ * throws, so it suits names of objects that already exist (which ClickHouse
+ * already accepted), e.g. a database called `my-db`. Inside a
+ * backquoted identifier ClickHouse treats `\` as an escape character, so it is
+ * escaped along with the backquote.
+ */
+export function quoteIdentifier(name: string): string {
+  return `\`${name.replace(/\\/g, '\\\\').replace(/`/g, '\\`')}\``;
+}
+
 /**
  * Validates a column type against a whitelist
  * Prevents injection through type specifications

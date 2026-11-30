@@ -10,6 +10,8 @@ import {
     validateDatabaseEngine,
     isSafeKeyExpression,
     quoteStringLiteral,
+    quoteIdentifier,
+    isValidObjectName,
 } from "./sqlIdentifier";
 
 describe("SQL Identifier Utils", () => {
@@ -149,6 +151,38 @@ describe("SQL Identifier Utils", () => {
         it("escapes quotes and backslashes", () => {
             expect(quoteStringLiteral("it's")).toBe("'it\\'s'");
             expect(quoteStringLiteral("a\\")).toBe("'a\\\\'");
+        });
+    });
+    describe("isValidObjectName", () => {
+        it("accepts names ClickHouse allows when quoted", () => {
+            expect(isValidObjectName("my-db")).toBe(true);
+            expect(isValidObjectName("my table")).toBe(true);
+            expect(isValidObjectName("1st")).toBe(true);
+            expect(isValidObjectName("select")).toBe(true);
+            expect(isValidObjectName("a".repeat(255))).toBe(true);
+        });
+
+        it("rejects empty, over-long, non-string and control-character names", () => {
+            expect(isValidObjectName("")).toBe(false);
+            expect(isValidObjectName("a".repeat(256))).toBe(false);
+            expect(isValidObjectName(undefined)).toBe(false);
+            expect(isValidObjectName(42)).toBe(false);
+            expect(isValidObjectName("a\nb")).toBe(false);
+            expect(isValidObjectName("a\u0000b")).toBe(false);
+            expect(isValidObjectName("a\u007fb")).toBe(false);
+        });
+    });
+
+    describe("quoteIdentifier", () => {
+        it("backquotes any name", () => {
+            expect(quoteIdentifier("my-db")).toBe("`my-db`");
+            expect(quoteIdentifier("my table")).toBe("`my table`");
+        });
+
+        it("escapes backquotes and backslashes so the name cannot end the identifier", () => {
+            expect(quoteIdentifier("a`b")).toBe("`a\\`b`");
+            expect(quoteIdentifier("a\\")).toBe("`a\\\\`");
+            expect(quoteIdentifier("x` UNION SELECT 1 --")).toBe("`x\\` UNION SELECT 1 --`");
         });
     });
 });

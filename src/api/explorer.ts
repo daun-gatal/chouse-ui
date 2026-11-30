@@ -76,7 +76,7 @@ export async function getDatabases(): Promise<DatabaseInfo[]> {
  * Get table details
  */
 export async function getTableDetails(database: string, table: string): Promise<TableDetails> {
-  return api.get<TableDetails>(`/explorer/table/${database}/${table}`);
+  return api.get<TableDetails>(`/explorer/table/${encodeURIComponent(database)}/${encodeURIComponent(table)}`);
 }
 
 /**
@@ -87,7 +87,7 @@ export async function getTableSample(
   table: string,
   limit: number = 100
 ): Promise<{ meta: any[]; data: any[]; statistics: any; rows: number }> {
-  return api.get(`/explorer/table/${database}/${table}/sample`, {
+  return api.get(`/explorer/table/${encodeURIComponent(database)}/${encodeURIComponent(table)}/sample`, {
     params: { limit },
   });
 }

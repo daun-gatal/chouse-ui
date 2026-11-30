@@ -360,6 +360,47 @@ describe("ClickHouse Service", () => {
         });
     });
 
+    describe("explorer table reads with names that need quoting", () => {
+        const sentQueries = (): Array<Record<string, unknown>> =>
+            mockQueryFn.mock.calls.map((call) => (call as unknown[])[0] as Record<string, unknown>);
+
+        it("getTableSample backquotes the database and table", async () => {
+            mockJsonFn.mockResolvedValueOnce({ data: [], meta: [], statistics: { elapsed: 0, rows_read: 0, bytes_read: 0 } });
+
+            await service.getTableSample("my-db", "a`b", 10);
+
+            expect(String(sentQueries()[0]?.query)).toBe("SELECT * FROM `my-db`.`a\\`b` LIMIT 10");
+        });
+
+        it("getTableSample falls back to 100 rows for a limit that is not a positive integer", async () => {
+            mockJsonFn.mockResolvedValue({ data: [], meta: [], statistics: { elapsed: 0, rows_read: 0, bytes_read: 0 } });
+
+            await service.getTableSample("db", "t", Number.NaN);
+            await service.getTableSample("db", "t", -1);
+
+            expect(sentQueries().map((q) => String(q.query))).toEqual([
+                "SELECT * FROM `db`.`t` LIMIT 100",
+                "SELECT * FROM `db`.`t` LIMIT 100",
+            ]);
+        });
+
+        it("getTableDetails passes the names as query parameters, never in the text", async () => {
+            mockJsonFn.mockResolvedValue({ data: [] });
+            const database = "my-db";
+            const table = "x' OR 1=1 --";
+
+            await service.getTableDetails(database, table);
+
+            const sent = sentQueries();
+            expect(sent).toHaveLength(2);
+            for (const call of sent) {
+                expect(call.query_params).toEqual({ database, table });
+                expect(String(call.query)).not.toContain(database);
+                expect(String(call.query)).not.toContain(table);
+            }
+        });
+    });
+
     describe("getSystemStats", () => {
         it("should fetch system stats", async () => {
             // Mock responses in .json() CONSUMPTION order. The CPU-load query is

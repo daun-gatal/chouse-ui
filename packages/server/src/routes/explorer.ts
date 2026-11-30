@@ -20,6 +20,7 @@ import {
   escapeIdentifier,
   escapeQualifiedIdentifier,
   isSafeKeyExpression,
+  isValidObjectName,
   quoteStringLiteral,
   validateColumnType,
   validateDatabaseEngine,
@@ -161,14 +162,12 @@ explorer.get("/table/:database/:table", async (c) => {
     PERMISSIONS.TABLE_VIEW
   );
 
-  // Validate identifiers
-  try {
-    escapeIdentifier(database);
-    escapeIdentifier(table);
-  } catch (error) {
+  // The names come from the explorer tree, i.e. objects that already exist,
+  // so any name ClickHouse accepts is allowed; the service quotes them.
+  if (!isValidObjectName(database) || !isValidObjectName(table)) {
     return c.json({
       success: false,
-      error: { code: "INVALID_INPUT", message: `Invalid identifier: ${(error as Error).message}` },
+      error: { code: "INVALID_INPUT", message: "Invalid database or table name" },
     }, 400);
   }
 
@@ -211,14 +210,12 @@ explorer.get("/table/:database/:table/sample", async (c) => {
     PERMISSIONS.TABLE_SELECT
   );
 
-  // Validate identifiers
-  try {
-    escapeIdentifier(database);
-    escapeIdentifier(table);
-  } catch (error) {
+  // The names come from the explorer tree, i.e. objects that already exist,
+  // so any name ClickHouse accepts is allowed; the service quotes them.
+  if (!isValidObjectName(database) || !isValidObjectName(table)) {
     return c.json({
       success: false,
-      error: { code: "INVALID_INPUT", message: `Invalid identifier: ${(error as Error).message}` },
+      error: { code: "INVALID_INPUT", message: "Invalid database or table name" },
     }, 400);
   }
 
