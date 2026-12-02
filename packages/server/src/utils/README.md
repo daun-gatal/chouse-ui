@@ -17,6 +17,7 @@ text headline helper. No module here depends on routes, services, or RBAC.
 - `sqlIdentifier.ts`
   - `[sqlIdentifier.ts:validateIdentifier]`, `[sqlIdentifier.ts:escapeIdentifier]`, `[sqlIdentifier.ts:escapeQualifiedIdentifier]` - identifier validation and backtick quoting.
   - `[sqlIdentifier.ts:quoteStringLiteral]` - ClickHouse string literal quoting (escapes `\` and `'`).
+  - `[sqlIdentifier.ts:quoteIdentifier]`, `[sqlIdentifier.ts:isValidObjectName]` - backtick quoting that never throws (escapes `\` and `` ` ``) and the check for names of objects that already exist (1-255 chars, no control characters).
   - `[sqlIdentifier.ts:validateColumnType]`, `[sqlIdentifier.ts:isNameWithOptionalArgs]`, `[sqlIdentifier.ts:isSafeKeyExpression]` - whole-string grammar checks for types and ORDER/PARTITION/PRIMARY key expressions.
   - `[sqlIdentifier.ts:validateTableEngine]`, `[sqlIdentifier.ts:validateDatabaseEngine]` - engine allow-lists, bypassed only when `allowAnyEngine` is true.
   - `[sqlIdentifier.ts:validateFormat]` - `INSERT ... FORMAT` allow-list, compared case-insensitively; no server route calls it today (`../routes/explorer.ts` only imports it).
@@ -27,6 +28,7 @@ text headline helper. No module here depends on routes, services, or RBAC.
 
 ## Invariants
 - `escapeIdentifier` throws unless the name matches `^[a-zA-Z_][a-zA-Z0-9_]*$`, is 1-64 chars, and is not in the reserved-keyword set (`default` is intentionally allowed) `[sqlIdentifier.ts:validateIdentifier]`.
+- `isValidObjectName` accepts any name ClickHouse allows when quoted (`my-db`, `my table`), so a name it passes must go through `quoteIdentifier` or a query parameter, never be interpolated raw `[sqlIdentifier.ts:isValidObjectName]`.
 - String literals must escape the backslash before the quote; escaping only `'` lets a trailing `\` swallow the closing quote `[sqlIdentifier.ts:quoteStringLiteral]`.
 - Engine/type arguments may contain only identifiers, numbers, quote-free string literals, `,` `=` `-` `.` and balanced parentheses, with nothing after the outer `)` and no query keywords `[sqlIdentifier.ts:isNameWithOptionalArgs]`.
 - Key expressions reject literals, query keywords, and clause keywords (`AS`, `ORDER`, `TTL`, `ENGINE`, ...) `[sqlIdentifier.ts:isSafeKeyExpression]`.

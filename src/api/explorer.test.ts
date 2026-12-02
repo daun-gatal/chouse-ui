@@ -3,9 +3,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { server } from '@/test/mocks/server';
 import {
     getDatabases,
     getTableDetails,
+    getTableSample,
     createDatabase,
     dropDatabase,
 } from './explorer';
@@ -55,6 +58,30 @@ describe('Explorer API', () => {
 
             expect(details.total_rows).toBe('1000');
             expect(details.total_bytes).toBe('102400');
+        });
+    });
+
+    describe('names that need quoting', () => {
+        it('encodes the database and table in the details and sample URLs', async () => {
+            const paths: string[] = [];
+            server.use(
+                http.get('/api/explorer/table/:database/:table', ({ request }) => {
+                    paths.push(new URL(request.url).pathname);
+                    return HttpResponse.json({ success: true, data: { database: 'my-db', table: 'a/b', columns: [] } });
+                }),
+                http.get('/api/explorer/table/:database/:table/sample', ({ request }) => {
+                    paths.push(new URL(request.url).pathname);
+                    return HttpResponse.json({ success: true, data: { meta: [], data: [], statistics: {}, rows: 0 } });
+                }),
+            );
+
+            await getTableDetails('my-db', 'a/b');
+            await getTableSample('my-db', 'my table#1', 5);
+
+            expect(paths).toEqual([
+                '/api/explorer/table/my-db/a%2Fb',
+                '/api/explorer/table/my-db/my%20table%231/sample',
+            ]);
         });
     });
 
