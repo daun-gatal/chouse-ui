@@ -19,12 +19,13 @@ import { randomUUID } from 'node:crypto';
 
 import { all, run, sql, str, strOrNull, numOrNull, type Row } from '../../services/observe/db';
 import { connectionConfig, executorForConfig } from '../../services/chExecutor/executor';
-import { clickhouseErrorCode } from '../../services/chExecutor/errors';
+import { clickhouseErrorCode, isGrantError, requiredGrantFromError } from '../../services/chExecutor/errors';
 import { forbiddenGrant, impersonationTarget, parseGrantLine } from '../../services/chExecutor/health';
 import { isBindableUserName, isRoleName } from '../../services/chExecutor/identity';
 import { wrapperFor } from '../../services/chExecutor/impersonate';
 import { serviceActor, type ChExecutor } from '../../services/chExecutor/types';
 import { resetVisibleTables } from '../../services/chExecutor/visibleTables';
+import { formatGrantStatement } from '../../services/connectionPrivileges';
 import { AppError, type ConnectionConfig } from '../../types';
 import { logger } from '../../utils/logger';
 import { escapeIdentifier } from '../../utils/sqlIdentifier';
@@ -382,6 +383,20 @@ export function commentText(value: string): string {
   return value.replace(/[^A-Za-z0-9._@+ -]/g, '_').slice(0, 80);
 }
 
+export const CLICKHOUSE_USERS_LIMIT = 1000;
+
+export interface ClickHouseUserOption {
+  name: string;
+  linkable: boolean;
+  reason: string | null;
+  impersonateGranted: boolean;
+}
+
+export interface ConnectionClickHouseUsers {
+  users: ClickHouseUserOption[];
+  truncated: boolean;
+}
+
 export interface GrantScript {
   /** Statements for the ClickHouse administrator: one grant per binding that waits for it. */
   grants: string[];
@@ -427,4 +442,105 @@ export async function bindingCounts(connectionId: string): Promise<Record<Bindin
   const counts: Record<BindingState, number> = { pending_grant: 0, active: 0, suspended: 0, disabled: 0 };
   for (const binding of await listBindingsOfConnection(connectionId)) counts[binding.state] += 1;
   return counts;
+}
+
+/**
+ * List the ClickHouse users defined on a connection's server (`system.users`),
+ * annotated with whether each user can be linked to a CHouse account and
+ * whether the impersonation role already holds `IMPERSONATE ON <user>`.
+ */
+export async function listConnectionClickHouseUsers(connectionId: string): Promise<ConnectionClickHouseUsers> {
+  const connRows = await all(sql`
+    SELECT id, identity_mode, system_role, impersonation_role
+    FROM rbac_clickhouse_connections WHERE id = ${connectionId}`);
+  if (connRows.length === 0) throw AppError.notFound('Connection not found');
+  const mode = str(connRows[0].identity_mode);
+  const systemRole = strOrNull(connRows[0].system_role);
+  const impersonationRole = strOrNull(connRows[0].impersonation_role);
+  if (mode !== 'shared' && !isRoleName(systemRole)) {
+    throw new AppError('This connection has no valid system role configured.', 'CONNECTION_UNAVAILABLE', 'connection', 503);
+  }
+  const probe = await probeFor(connectionId);
+
+  let rawNames: string[];
+  try {
+    const result = await probe.system.query({
+      query: `SELECT name FROM system.users ORDER BY name LIMIT ${CLICKHOUSE_USERS_LIMIT + 1}`,
+      format: 'TabSeparatedRaw',
+      abort_signal: AbortSignal.timeout(CHECK_SECONDS * 1000),
+      clickhouse_settings: { max_execution_time: CHECK_SECONDS },
+    });
+    rawNames = (await result.text())
+      .split('\n')
+      .map((line) => line.replace(/\r$/, ''))
+      .filter((line) => line.length > 0);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isGrantError(error)) {
+      const grantee = mode === 'shared' ? probe.login : (systemRole ?? probe.login);
+      const grant = requiredGrantFromError(message) ?? 'SELECT ON system.users';
+      const statement = formatGrantStatement(grant, grantee);
+      const clause = /\bON\b/i.test(grant.trim()) ? grant.trim() : `${grant.trim()} ON *.*`;
+      throw new AppError(`Cannot list ClickHouse users: ${grantee} needs ${clause}.`, 'CLICKHOUSE_ACCESS_DENIED', 'permission', 403, { grant: statement });
+    }
+    throw new AppError(`Could not list ClickHouse users on this connection: ${firstLine(error)}`, 'CONNECTION_UNAVAILABLE', 'connection', 503);
+  }
+
+  const [bindings, connectionRows] = await Promise.all([
+    listBindingsOfConnection(connectionId),
+    all(sql`SELECT id, username FROM rbac_clickhouse_connections`),
+  ]);
+  const linkedAccountByChUser = new Map<string, string>();
+  for (const binding of bindings) {
+    linkedAccountByChUser.set(binding.clickhouseUser, binding.accountName ?? binding.accountEmail ?? 'another account');
+  }
+  const connectionLogins = new Set(connectionRows.map((row) => str(row.username)));
+  const remediationLogins = new Set<string>();
+  for (const row of connectionRows) {
+    const rem = await remediationLoginOf(str(row.id));
+    if (rem) remediationLogins.add(rem);
+  }
+
+  const impersonable = new Set<string>();
+  if (probe.impersonating && isRoleName(impersonationRole)) {
+    try {
+      for (const raw of await lines(probe.impersonating, `SHOW GRANTS FOR ${impersonationRole}`)) {
+        const target = impersonationTarget(parseGrantLine(raw));
+        if ('user' in target) impersonable.add(target.user);
+      }
+    } catch {
+      // Non-fatal: users still render even if SHOW GRANTS FOR impersonationRole fails.
+    }
+  }
+
+  const truncated = rawNames.length > CLICKHOUSE_USERS_LIMIT;
+  const capped = truncated ? rawNames.slice(0, CLICKHOUSE_USERS_LIMIT) : rawNames;
+  const users: ClickHouseUserOption[] = capped.map((name) => {
+    let reason: string | null = null;
+    if (!isBindableUserName(name)) {
+      reason = 'Name must use letters, digits and underscores';
+    } else if (name === 'default') {
+      reason = 'Built-in default user cannot be linked';
+    } else if (connectionLogins.has(name)) {
+      reason = 'Connection login cannot be linked';
+    } else if (remediationLogins.has(name)) {
+      reason = 'Remediation login cannot be linked';
+    } else if (linkedAccountByChUser.has(name)) {
+      reason = `Already linked to ${linkedAccountByChUser.get(name)}`;
+    }
+    return {
+      name,
+      linkable: reason === null,
+      reason,
+      impersonateGranted: impersonable.has(name),
+    };
+  });
+
+  const tier = (entry: ClickHouseUserOption): number => {
+    if (entry.linkable && entry.impersonateGranted) return 0;
+    if (entry.linkable) return 1;
+    return 2;
+  };
+  users.sort((a, b) => tier(a) - tier(b) || a.name.localeCompare(b.name));
+  return { users, truncated };
 }

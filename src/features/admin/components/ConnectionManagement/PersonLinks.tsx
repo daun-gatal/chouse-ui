@@ -1,9 +1,10 @@
 /**
  * Which CHouse account runs as which ClickHouse user on one connection
- * (ADR 0033): the links, the form that adds one, the grants to hand to the
- * ClickHouse administrator and what is still in the way of a personal
- * connection. Shown on the Who can query tab of the connection panel. Super
- * admin only; the server refuses everyone else.
+ * (ADR 0033): the links, the form that adds one from the ClickHouse users
+ * that exist on the connection, the grants to hand to the ClickHouse
+ * administrator and what is still in the way of a personal connection. Shown on
+ * the Who can query tab of the connection panel. Super admin only; the server
+ * refuses everyone else.
  *
  * A link gives an account the grants of a ClickHouse user, so CHouse never
  * runs the grant that makes one usable: the ClickHouse administrator does.
@@ -19,19 +20,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import ConfirmationDialog from "@/components/common/ConfirmationDialog";
 import {
-  CLICKHOUSE_USER_NAME,
   bindingStateLabel,
   canRecheckBinding,
   confirmBinding,
   createBinding,
   getConnectionBindings,
+  getConnectionClickHouseUsers,
   recheckBinding,
   removeBinding,
   type AdminBinding,
   type BindingReadiness,
   type BindingState,
 } from "@/api/clickhouseBindings";
-import { IDENTITY_MODE_PERSONAL, identityKind } from "@/api/connectionIdentity";
+import { grantFromApiError, IDENTITY_MODE_PERSONAL, identityKind } from "@/api/connectionIdentity";
 import { rbacUsersApi, type ClickHouseConnection, type RbacUser } from "@/api/rbac";
 import { useDebounce } from "@/hooks/useDebounce";
 import { log } from "@/lib/log";
@@ -65,6 +66,10 @@ export function connectionBindingsKey(connectionId: string): readonly [string, s
   return ["clickhouse-bindings", connectionId];
 }
 
+export function connectionClickHouseUsersKey(connectionId: string): readonly [string, string] {
+  return ["clickhouse-users-for-links", connectionId];
+}
+
 function accountLabel(binding: AdminBinding): string {
   return binding.accountName ?? binding.accountEmail ?? "An account that was removed";
 }
@@ -74,14 +79,6 @@ export function readinessLine(readiness: BindingReadiness): string {
   const { counts, jobsWithoutLink } = readiness;
   const jobs = jobsWithoutLink === 1 ? "1 scheduled query whose owner has no active link" : `${jobsWithoutLink} scheduled queries whose owner has no active link`;
   return `${counts.active} active, ${counts.pending_grant} waiting, ${counts.suspended} suspended, ${counts.disabled} disabled · ${jobs}`;
-}
-
-/** What stops a ClickHouse user name from being linked, or null. */
-export function clickhouseUserProblem(name: string): string | null {
-  if (name === "") return "Enter the ClickHouse user.";
-  if (!CLICKHOUSE_USER_NAME.test(name)) return "Use letters, digits and underscores, not starting with a digit (128 at most).";
-  if (name === "default") return "The ClickHouse user default cannot be linked to an account.";
-  return null;
 }
 
 function StateBadge({ state }: { state: BindingState }): ReactElement {
@@ -157,13 +154,16 @@ interface AddLinkFormProps {
   connectionId: string;
   /** Accounts that already have a link here: one link per account and connection. */
   linkedUserIds: ReadonlySet<string>;
+  /** ClickHouse users already linked on this connection, mapped to the account label. */
+  linkedAccountByChUser: ReadonlyMap<string, string>;
   onAdded: () => void;
 }
 
-function AddLinkForm({ connectionId, linkedUserIds, onAdded }: AddLinkFormProps): ReactElement {
+function AddLinkForm({ connectionId, linkedUserIds, linkedAccountByChUser, onAdded }: AddLinkFormProps): ReactElement {
   const [search, setSearch] = useState("");
   const [account, setAccount] = useState<RbacUser | null>(null);
-  const [clickhouseUser, setClickhouseUser] = useState("");
+  const [chUserSearch, setChUserSearch] = useState("");
+  const [clickhouseUser, setClickhouseUser] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const debouncedSearch = useDebounce(search.trim(), 250);
 
@@ -171,6 +171,12 @@ function AddLinkForm({ connectionId, linkedUserIds, onAdded }: AddLinkFormProps)
     queryKey: ["rbac", "users", "for-clickhouse-links", debouncedSearch],
     queryFn: () => rbacUsersApi.list({ limit: ACCOUNT_RESULTS, search: debouncedSearch || undefined }),
     enabled: account === null,
+    retry: false,
+  });
+
+  const chUsers = useQuery({
+    queryKey: connectionClickHouseUsersKey(connectionId),
+    queryFn: () => getConnectionClickHouseUsers(connectionId),
     retry: false,
   });
 
@@ -182,7 +188,8 @@ function AddLinkForm({ connectionId, linkedUserIds, onAdded }: AddLinkFormProps)
       });
       setAccount(null);
       setSearch("");
-      setClickhouseUser("");
+      setClickhouseUser(null);
+      setChUserSearch("");
       setFormError(null);
       onAdded();
     },
@@ -196,14 +203,18 @@ function AddLinkForm({ connectionId, linkedUserIds, onAdded }: AddLinkFormProps)
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    const name = clickhouseUser.trim();
-    const problem = account === null ? "Choose the account." : clickhouseUserProblem(name);
+    const problem = account === null ? "Choose the account." : clickhouseUser === null ? "Choose the ClickHouse user." : null;
     setFormError(problem);
-    if (problem || account === null) return;
-    add.mutate({ userId: account.id, clickhouseUser: name });
+    if (problem || account === null || clickhouseUser === null) return;
+    add.mutate({ userId: account.id, clickhouseUser });
   };
 
   const results = accounts.data?.users ?? [];
+  const allChUsers = chUsers.data?.users ?? [];
+  const term = chUserSearch.trim().toLowerCase();
+  const filteredChUsers = term ? allChUsers.filter((entry) => entry.name.toLowerCase().includes(term)) : allChUsers;
+  const selectedChOption = clickhouseUser !== null ? allChUsers.find((entry) => entry.name === clickhouseUser) : undefined;
+  const chUsersGrant = chUsers.isError ? grantFromApiError(chUsers.error) : null;
 
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-col gap-3 rounded-xs border border-ink-500 bg-ink-100 px-3 py-3" noValidate>
@@ -266,18 +277,161 @@ function AddLinkForm({ connectionId, linkedUserIds, onAdded }: AddLinkFormProps)
           )}
         </div>
         <div className="flex min-w-0 flex-col gap-1.5">
-          <Label htmlFor="link-clickhouse-user" className={LABEL_CLASS}>ClickHouse user</Label>
-          <Input
-            id="link-clickhouse-user"
-            value={clickhouseUser}
-            onChange={(event) => { setClickhouseUser(event.target.value); setFormError(null); }}
-            autoComplete="off"
-            spellCheck={false}
-            maxLength={128}
-            placeholder="alice"
-            className={INPUT_CLASS}
-          />
-          <p className={HELP_CLASS}>The user must already exist in ClickHouse. Letters, digits and underscores; not default.</p>
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="link-clickhouse-user" className={LABEL_CLASS}>ClickHouse user</Label>
+            <button
+              type="button"
+              onClick={() => void chUsers.refetch()}
+              disabled={chUsers.isFetching}
+              aria-label="Refresh ClickHouse users"
+              className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-paper-faint hover:text-paper disabled:opacity-50"
+            >
+              {chUsers.isFetching ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> : <RefreshCw className="h-3 w-3" aria-hidden />}
+              Refresh
+            </button>
+          </div>
+          {clickhouseUser !== null ? (
+            <div className="flex h-9 items-center justify-between gap-2 rounded-xs border border-ink-500 bg-ink-200 px-3">
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-mono text-[12px] text-paper">{clickhouseUser}</span>
+                {selectedChOption && (
+                  <span
+                    className={cn(
+                      "shrink-0 font-mono text-[10px] uppercase tracking-[0.1em]",
+                      selectedChOption.impersonateGranted ? "text-emerald-700 dark:text-emerald-300" : "text-paper-faint",
+                    )}
+                  >
+                    {selectedChOption.impersonateGranted ? "IMPERSONATE ready" : "Needs GRANT"}
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                id="link-clickhouse-user"
+                onClick={() => { setClickhouseUser(null); setFormError(null); }}
+                aria-label="Choose another ClickHouse user"
+                className="shrink-0 text-paper-faint hover:text-paper"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden />
+              </button>
+            </div>
+          ) : (
+            <>
+              <Input
+                id="link-clickhouse-user"
+                value={chUserSearch}
+                onChange={(event) => { setChUserSearch(event.target.value); setFormError(null); }}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Search ClickHouse users"
+                className={INPUT_CLASS}
+              />
+              {chUsers.isError ? (
+                <div role="alert" className="flex flex-col gap-2 rounded-xs border border-red-200 bg-red-50 px-2.5 py-2 dark:border-red-500/40 dark:bg-red-950/30">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={ERROR_CLASS}>{errorMessage(chUsers.error, "Couldn't load ClickHouse users")}</p>
+                    <Button type="button" variant="outline" onClick={() => void chUsers.refetch()} className={cn(SECONDARY_BUTTON_CLASS, "h-7 shrink-0 px-2 text-[10px]")}>
+                      <RefreshCw className="h-3 w-3" aria-hidden />
+                      Try again
+                    </Button>
+                  </div>
+                  {chUsersGrant && (
+                    <div className="flex items-start justify-between gap-2 rounded-xs border border-ink-500 bg-ink-200 px-2.5 py-1.5">
+                      <pre className="min-w-0 whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] text-paper">{chUsersGrant}</pre>
+                      <CopyButton text={chUsersGrant} label="Copy" />
+                    </div>
+                  )}
+                </div>
+              ) : chUsers.isPending ? (
+                <p className={HELP_CLASS}>Loading ClickHouse users</p>
+              ) : allChUsers.length === 0 ? (
+                <p className={HELP_CLASS}>No ClickHouse users found on this connection.</p>
+              ) : filteredChUsers.length === 0 ? (
+                <p className={HELP_CLASS}>No ClickHouse user matches.</p>
+              ) : (
+                <ul aria-label="ClickHouse users" className="max-h-44 divide-y divide-ink-500 overflow-y-auto rounded-xs border border-ink-500 bg-ink-200">
+                  {((): ReactElement[] => {
+                    const ready: typeof filteredChUsers = [];
+                    const needsGrant: typeof filteredChUsers = [];
+                    const unavailable: Array<{ name: string; reason: string | null }> = [];
+                    for (const entry of filteredChUsers) {
+                      const liveAccount = linkedAccountByChUser.get(entry.name);
+                      const effectiveLinkable = entry.linkable && liveAccount === undefined;
+                      const effectiveReason = !entry.linkable
+                        ? entry.reason
+                        : liveAccount !== undefined
+                          ? `Already linked to ${liveAccount}`
+                          : null;
+                      if (!effectiveLinkable) unavailable.push({ name: entry.name, reason: effectiveReason });
+                      else if (entry.impersonateGranted) ready.push(entry);
+                      else needsGrant.push(entry);
+                    }
+                    const items: ReactElement[] = [];
+                    const pushHeader = (key: string, label: string): void => {
+                      items.push(
+                        <li key={`hdr-${key}`} role="presentation" className="bg-ink-100 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-paper-faint">
+                          {label}
+                        </li>,
+                      );
+                    };
+                    if (ready.length > 0) {
+                      pushHeader("ready", "Ready to link");
+                      for (const entry of ready) {
+                        items.push(
+                          <li key={entry.name}>
+                            <button
+                              type="button"
+                              onClick={() => { setClickhouseUser(entry.name); setFormError(null); }}
+                              className="flex w-full min-w-0 flex-col px-3 py-1.5 text-left hover:bg-ink-300"
+                            >
+                              <span className="truncate font-mono text-[12px] text-paper">{entry.name}</span>
+                              <span className="truncate text-[11px] text-emerald-700 dark:text-emerald-300">IMPERSONATE granted</span>
+                            </button>
+                          </li>,
+                        );
+                      }
+                    }
+                    if (needsGrant.length > 0) {
+                      pushHeader("needs-grant", "On server · needs GRANT IMPERSONATE");
+                      for (const entry of needsGrant) {
+                        items.push(
+                          <li key={entry.name}>
+                            <button
+                              type="button"
+                              onClick={() => { setClickhouseUser(entry.name); setFormError(null); }}
+                              className="flex w-full min-w-0 flex-col px-3 py-1.5 text-left hover:bg-ink-300"
+                            >
+                              <span className="truncate font-mono text-[12px] text-paper">{entry.name}</span>
+                              <span className="truncate text-[11px] text-paper-faint">Needs GRANT IMPERSONATE</span>
+                            </button>
+                          </li>,
+                        );
+                      }
+                    }
+                    if (unavailable.length > 0) {
+                      pushHeader("unavailable", "Unavailable");
+                      for (const entry of unavailable) {
+                        items.push(
+                          <li key={entry.name}>
+                            <button
+                              type="button"
+                              disabled
+                              className="flex w-full min-w-0 cursor-not-allowed flex-col px-3 py-1.5 text-left opacity-60"
+                            >
+                              <span className="truncate font-mono text-[12px] text-paper">{entry.name}</span>
+                              <span className="truncate text-[11px] text-paper-faint">{entry.reason}</span>
+                            </button>
+                          </li>,
+                        );
+                      }
+                    }
+                    return items;
+                  })()}
+                </ul>
+              )}
+              {chUsers.data?.truncated && <p className={HELP_CLASS}>Showing the first 1,000 ClickHouse users.</p>}
+            </>
+          )}
         </div>
       </div>
 
@@ -307,6 +461,7 @@ export function PersonLinks({ connection, onChanged }: PersonLinksProps): ReactE
 
   const refresh = (): void => {
     void queryClient.invalidateQueries({ queryKey: connectionBindingsKey(connectionId) });
+    void queryClient.invalidateQueries({ queryKey: connectionClickHouseUsersKey(connectionId) });
     void queryClient.invalidateQueries({ queryKey: OWN_LINKS_KEY });
     onChanged?.();
   };
@@ -348,6 +503,11 @@ export function PersonLinks({ connection, onChanged }: PersonLinksProps): ReactE
 
   const bindings = listing.data?.bindings;
   const linkedUserIds = useMemo((): ReadonlySet<string> => new Set((bindings ?? []).map((binding) => binding.userId)), [bindings]);
+  const linkedAccountByChUser = useMemo((): ReadonlyMap<string, string> => {
+    const map = new Map<string, string>();
+    for (const binding of bindings ?? []) map.set(binding.clickhouseUser, accountLabel(binding));
+    return map;
+  }, [bindings]);
 
   if (listing.isError) {
     return (
@@ -432,7 +592,12 @@ export function PersonLinks({ connection, onChanged }: PersonLinksProps): ReactE
       </Section>
 
       <Section title="Link a person">
-        <AddLinkForm connectionId={connectionId} linkedUserIds={linkedUserIds} onAdded={refresh} />
+        <AddLinkForm
+          connectionId={connectionId}
+          linkedUserIds={linkedUserIds}
+          linkedAccountByChUser={linkedAccountByChUser}
+          onAdded={refresh}
+        />
       </Section>
 
       {grants.length > 0 && (

@@ -427,12 +427,86 @@ describe("checkConnectionPrivileges on a role-ceiling connection", () => {
     const report = await checkConnectionPrivileges(client, { username: "svc", database: "shop", ceiling });
     expect(report).toMatchObject({ kind: "shared_ceiling", ok: true, missingCount: 0 });
     const source = Object.fromEntries(report.features.map((f) => [f.id, f.source]));
-    expect(source).toEqual({ core: "system_role", monitoring: "system_role", observability: "system_role", query_control: "system_role", data_editing: "mapped_role", access_admin: "unavailable" });
+    expect(source).toEqual({ core: "system_role", monitoring: "system_role", observability: "system_role", query_control: "system_role", clickhouse_roles: "system_role", data_editing: "mapped_role", access_admin: "unavailable" });
+    expect(feature(report, "clickhouse_roles")).toMatchObject({ required: true, status: "granted", missing: [], grants: [] });
     // Not the login's to hold: never missing, never blocking, nothing to grant.
     for (const id of ["data_editing", "access_admin"]) {
       expect(report.features.find((f) => f.id === id)).toMatchObject({ required: false, status: "granted", missing: [], grants: [] });
     }
     expect(report.otherDatabases).toEqual({ total: null, databases: [], grantScript: "" });
+  });
+
+  it("requires system.roles on a role-ceiling connection and names the system role in the grant", async () => {
+    const { client } = fakeClient({
+      grantsFinal: "unsupported",
+      grants: ["GRANT chouse_system TO svc"],
+      roles: SYSTEM_ROLE,
+      tables: { roles: { type: "ACCESS_DENIED", message: "Not enough privileges. To execute this query, it's necessary to have the grant SHOW ROLES ON *.*. (ACCESS_DENIED)" } },
+      databases: [],
+    });
+    const report = await checkConnectionPrivileges(client, { username: "svc", database: "shop", ceiling });
+    expect(report.ok).toBe(false);
+    expect(report.missingCount).toBe(1);
+    expect(feature(report, "clickhouse_roles")).toMatchObject({
+      required: true,
+      status: "missing",
+      missing: ["SHOW ROLES ON *.*"],
+      grants: ["GRANT SHOW ROLES ON *.* TO chouse_system;"],
+      source: "system_role",
+    });
+    expect(report.grantScript).toBe("GRANT SHOW ROLES ON *.* TO chouse_system;");
+  });
+
+  it("handles a bare ClickHouse privilege error without an ON clause cleanly", async () => {
+    const { client } = fakeClient({
+      grantsFinal: "unsupported",
+      grants: ["GRANT chouse_system TO svc"],
+      roles: SYSTEM_ROLE,
+      tables: { roles: { type: "ACCESS_DENIED", message: "Not enough privileges. To execute this query, it's necessary to have the grant SHOW ROLES. (ACCESS_DENIED)" } },
+      databases: [],
+    });
+    const report = await checkConnectionPrivileges(client, { username: "svc", database: "shop", ceiling });
+    expect(report.ok).toBe(false);
+    expect(feature(report, "clickhouse_roles").grants).toEqual(["GRANT SHOW ROLES ON *.* TO chouse_system;"]);
+  });
+
+  it("requires system.users on a personal connection and names the system role in the grant", async () => {
+    const personal = { kind: "personal", systemRole: "chouse_system" };
+    const passing = await checkConnectionPrivileges(
+      fakeClient({ grantsFinal: "unsupported", grants: ["GRANT chouse_system TO svc"], roles: SYSTEM_ROLE, databases: [] }).client,
+      { username: "svc", database: "shop", ceiling: personal },
+    );
+    expect(passing.ok).toBe(true);
+    expect(Object.fromEntries(passing.features.map((f) => [f.id, f.source]))).toEqual({
+      core: "system_role",
+      monitoring: "system_role",
+      observability: "system_role",
+      query_control: "system_role",
+      clickhouse_users: "system_role",
+      data_editing: "person",
+      access_admin: "unavailable",
+    });
+
+    const failing = await checkConnectionPrivileges(
+      fakeClient({
+        grantsFinal: "unsupported",
+        grants: ["GRANT chouse_system TO svc"],
+        roles: SYSTEM_ROLE,
+        tables: { users: { type: "ACCESS_DENIED", message: "Not enough privileges. To execute this query, it's necessary to have the grant SHOW USERS ON *.*. (ACCESS_DENIED)" } },
+        databases: [],
+      }).client,
+      { username: "svc", database: "shop", ceiling: personal },
+    );
+    expect(failing.ok).toBe(false);
+    expect(failing.missingCount).toBe(1);
+    expect(feature(failing, "clickhouse_users")).toMatchObject({
+      required: true,
+      status: "missing",
+      missing: ["SHOW USERS ON *.*"],
+      grants: ["GRANT SHOW USERS ON *.* TO chouse_system;"],
+      source: "system_role",
+    });
+    expect(failing.grantScript).toBe("GRANT SHOW USERS ON *.* TO chouse_system;");
   });
 
   it("names the system role, not the login, in the grants it asks for", async () => {

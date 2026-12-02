@@ -6,8 +6,9 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/api/client";
-import type { ConnectionBindings } from "@/api/clickhouseBindings";
+import type { ConnectionBindings, ConnectionClickHouseUsers } from "@/api/clickhouseBindings";
 import type {
+  ConnectionClickHouseRoles,
   ConnectionIdentityDetail,
   CreateIdentityConnectionInput,
   CreatedIdentityConnection,
@@ -34,7 +35,9 @@ const api = {
   recheck: vi.fn<(id: string) => Promise<IdentityRecheckResult>>(),
   setContact: vi.fn<(id: string, contact: string | null) => Promise<unknown>>(),
   roleMap: vi.fn<(id: string) => Promise<RoleMapEntry[]>>(),
+  chRoles: vi.fn<(id: string) => Promise<ConnectionClickHouseRoles>>(),
   bindings: vi.fn<(id: string) => Promise<ConnectionBindings>>(),
+  chUsers: vi.fn<(id: string) => Promise<ConnectionClickHouseUsers>>(),
 };
 const access = { superAdmin: true, roles: ["super_admin"] };
 
@@ -76,10 +79,12 @@ vi.mock("@/api/connectionIdentity", async (importOriginal) => ({
   setConnectionAccessContact: (id: string, contact: string | null) => api.setContact(id, contact),
   getConnectionRoleMap: (id: string) => api.roleMap(id),
   setConnectionRoleMap: () => Promise.resolve([]),
+  getConnectionClickHouseRoles: (id: string) => api.chRoles(id),
 }));
 vi.mock("@/api/clickhouseBindings", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/clickhouseBindings")>()),
   getConnectionBindings: (id: string) => api.bindings(id),
+  getConnectionClickHouseUsers: (id: string) => api.chUsers(id),
 }));
 
 function connection(overrides: Partial<ClickHouseConnection> = {}): ClickHouseConnection {
@@ -219,7 +224,9 @@ beforeEach(() => {
   api.getIdentity.mockImplementation(async (id) => detail([SHARED, CEILING, PERSONAL].find((entry) => entry.id === id) ?? SHARED));
   api.roles.mockResolvedValue([]);
   api.roleMap.mockResolvedValue([]);
+  api.chRoles.mockResolvedValue({ roles: [{ name: "analyst_ro", grantedToLogin: true, usable: true, isSystemRole: false }], truncated: false });
   api.bindings.mockResolvedValue({ bindings: [], grants: [], unbound: [], readiness: { counts: { pending_grant: 0, active: 0, suspended: 0, disabled: 0 }, jobsWithoutLink: 0 } });
+  api.chUsers.mockResolvedValue({ users: [{ name: "alice", linkable: true, reason: null, impersonateGranted: true }], truncated: false });
 });
 
 afterEach(() => {

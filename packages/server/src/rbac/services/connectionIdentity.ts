@@ -13,12 +13,23 @@ import { randomUUID } from 'crypto';
 import { and, eq } from 'drizzle-orm';
 
 import { all, run, runBatch, sql, str, num } from '../../services/observe/db';
-import { identityOfConnection, isKnownMode, isRoleName, personActor } from '../../services/chExecutor';
+import {
+  executorForConfig,
+  connectionConfig,
+  identityOfConnection,
+  isGrantError,
+  isKnownMode,
+  isRoleName,
+  personActor,
+  requiredGrantFromError,
+  serviceActor,
+} from '../../services/chExecutor';
+import { parseGrantLine } from '../../services/chExecutor/health';
 import { requestIdentity } from '../../services/chExecutor/identity';
 import { runIdentityChecks, writeVerdict, type IdentityVerdict } from '../../services/chExecutor/health';
 import { probeKindSupport, supportOf, type ServerSupport } from '../../services/chExecutor/kindSupport';
 import { resetCreateChecks } from '../../services/chExecutor/selfTest';
-import type { PrivilegeReport } from '../../services/connectionPrivileges';
+import { formatGrantStatement, type PrivilegeReport } from '../../services/connectionPrivileges';
 import { AppError } from '../../types';
 import { getDatabase, getSchema } from '../db';
 import { encryptPassword, getConnectionById, getConnectionWithPassword, getUserConnections, listConnections, testConnection, type ConnectionResponse, type ConnectionWithPassword } from './connections';
@@ -30,6 +41,20 @@ export interface RoleMapEntry {
   roleId: string;
   roleName: string;
   clickhouseRole: string;
+}
+
+export const CLICKHOUSE_DIRECTORY_LIMIT = 1000;
+
+export interface ClickHouseRoleOption {
+  name: string;
+  grantedToLogin: boolean;
+  usable: boolean;
+  isSystemRole: boolean;
+}
+
+export interface ConnectionClickHouseRoles {
+  roles: ClickHouseRoleOption[];
+  truncated: boolean;
 }
 
 export interface IdentityView {
@@ -80,6 +105,97 @@ export async function getRoleMap(connectionId: string): Promise<RoleMapEntry[]> 
     FROM rbac_connection_role_map m JOIN rbac_roles r ON r.id = m.role_id
     WHERE m.connection_id = ${connectionId} ORDER BY r.name`);
   return rows.map((row) => ({ roleId: str(row.role_id), roleName: str(row.role_name), clickhouseRole: str(row.clickhouse_role) }));
+}
+
+const DIRECTORY_TIMEOUT_SECONDS = 15;
+
+/**
+ * List the ClickHouse roles defined on a connection's server (`system.roles`),
+ * annotated with whether each role is granted to the connection's login and
+ * usable in a role map.
+ */
+export async function listConnectionClickHouseRoles(connectionId: string): Promise<ConnectionClickHouseRoles> {
+  const existing = await getConnectionById(connectionId);
+  if (!existing) throw AppError.notFound('Connection not found');
+  const config = await connectionConfig(connectionId);
+  const identity = config.identity;
+  const shared = !identity || identity.mode === 'shared';
+  if (!shared && !isRoleName(identity.systemRole)) {
+    throw new AppError('This connection has no valid system role configured.', 'CONNECTION_UNAVAILABLE', 'connection', 503);
+  }
+  const systemClient = executorForConfig(
+    { ...config, identity: undefined },
+    serviceActor('health-check'),
+    { roleOverride: shared ? null : identity.systemRole, context: { source: 'identity_role_list' } },
+  ).onServiceLane();
+
+  let rawNames: string[];
+  try {
+    const result = await systemClient.query({
+      query: `SELECT name FROM system.roles ORDER BY name LIMIT ${CLICKHOUSE_DIRECTORY_LIMIT + 1}`,
+      format: 'TabSeparatedRaw',
+      abort_signal: AbortSignal.timeout(DIRECTORY_TIMEOUT_SECONDS * 1000),
+      clickhouse_settings: { max_execution_time: DIRECTORY_TIMEOUT_SECONDS },
+    });
+    rawNames = (await result.text())
+      .split('\n')
+      .map((line) => line.replace(/\r$/, ''))
+      .filter((line) => line.length > 0);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isGrantError(error)) {
+      const grantee = shared ? config.username : (identity.systemRole ?? config.username);
+      const grant = requiredGrantFromError(message) ?? 'SELECT ON system.roles';
+      const statement = formatGrantStatement(grant, grantee);
+      const clause = /\bON\b/i.test(grant.trim()) ? grant.trim() : `${grant.trim()} ON *.*`;
+      throw new AppError(`Cannot list ClickHouse roles: ${grantee} needs ${clause}.`, 'CLICKHOUSE_ACCESS_DENIED', 'permission', 403, { grant: statement });
+    }
+    const detail = message.split('\n')[0].trim().slice(0, 240);
+    throw new AppError(`Could not list ClickHouse roles on this connection: ${detail}`, 'CONNECTION_UNAVAILABLE', 'connection', 503);
+  }
+
+  const grantedSet = new Set<string>();
+  if (!shared) {
+    try {
+      const bareClient = executorForConfig(
+        { ...config, identity: undefined },
+        serviceActor('health-check'),
+        { roleOverride: null, context: { source: 'identity_role_list' } },
+      ).onServiceLane();
+      const grantsResult = await bareClient.query({
+        query: 'SHOW GRANTS',
+        format: 'TabSeparatedRaw',
+        abort_signal: AbortSignal.timeout(DIRECTORY_TIMEOUT_SECONDS * 1000),
+        clickhouse_settings: { max_execution_time: DIRECTORY_TIMEOUT_SECONDS },
+      });
+      const grantLines = (await grantsResult.text())
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      for (const line of grantLines) {
+        for (const role of parseGrantLine(line).roles) grantedSet.add(role);
+      }
+    } catch {
+      // Non-fatal: roles from system.roles still render even if bare SHOW GRANTS fails.
+    }
+  }
+
+  const truncated = rawNames.length > CLICKHOUSE_DIRECTORY_LIMIT;
+  const capped = truncated ? rawNames.slice(0, CLICKHOUSE_DIRECTORY_LIMIT) : rawNames;
+  const roles: ClickHouseRoleOption[] = capped.map((name) => ({
+    name,
+    grantedToLogin: shared ? false : grantedSet.has(name),
+    usable: isRoleName(name),
+    isSystemRole: name === identity?.systemRole || name === identity?.impersonationRole,
+  }));
+
+  const tier = (entry: ClickHouseRoleOption): number => {
+    if (entry.usable && !entry.isSystemRole && entry.grantedToLogin) return 0;
+    if (entry.usable && !entry.isSystemRole) return 1;
+    return 2;
+  };
+  roles.sort((a, b) => tier(a) - tier(b) || a.name.localeCompare(b.name));
+  return { roles, truncated };
 }
 
 /** True when a CHouse role is mapped to a ClickHouse role on any connection. Only a super admin may assign such a role (§6). */

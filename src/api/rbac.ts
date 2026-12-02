@@ -1028,7 +1028,7 @@ export interface TestConnectionInput {
   connectionId?: string;
 }
 
-export type PrivilegeFeatureId = 'core' | 'monitoring' | 'observability' | 'query_control' | 'data_editing' | 'access_admin';
+export type PrivilegeFeatureId = 'core' | 'monitoring' | 'observability' | 'query_control' | 'clickhouse_roles' | 'clickhouse_users' | 'data_editing' | 'access_admin';
 
 export interface PrivilegeFeatureReport {
   id: PrivilegeFeatureId;

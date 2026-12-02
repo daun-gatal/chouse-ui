@@ -5,7 +5,7 @@ import { setExecutorClientForTests } from "../../services/chExecutor";
 import { closeDatabase } from "../db";
 import { runMigrations } from "../db/migrations";
 import { freshDatabase, rawAll, rawRun } from "../db/migrationTestHarness";
-import { anyRoleMapped, ceilingSetupStatements, checkIdentityChange, connectionKindSupport, connectionReadiness, createConnectionWithIdentity, defaultRoleIsMapped, getIdentity, getRoleMap, holdsMappedRole, mappedRoleIds, roleIsMapped, setAccessContact, setRoleMap, switchIdentity } from "./connectionIdentity";
+import { anyRoleMapped, ceilingSetupStatements, checkIdentityChange, CLICKHOUSE_DIRECTORY_LIMIT, connectionKindSupport, connectionReadiness, createConnectionWithIdentity, defaultRoleIsMapped, getIdentity, getRoleMap, holdsMappedRole, listConnectionClickHouseRoles, mappedRoleIds, roleIsMapped, setAccessContact, setRoleMap, switchIdentity } from "./connectionIdentity";
 import { createConnection, getConnectionById, getConnectionWithPassword, updateConnection } from "./connections";
 
 let connectionId = "";
@@ -326,5 +326,96 @@ describe("connection identity (ADR 0033 §5, §6)", () => {
     expect(statements).toContain("GRANT chouse_system, analyst_ro TO svc_new;");
     expect(statements.at(-1)).toBe("ALTER USER svc_new DEFAULT ROLE NONE;");
     expect(statements.some((line) => /^GRANT .* ON .* TO svc_new/.test(line))).toBe(false);
+  });
+
+  describe("listing existing ClickHouse roles on a connection", () => {
+    it("lists roles from system.roles, marks granted/usable/system roles, and sorts ready roles first", async () => {
+      const ceilingId = (await createConnection({ name: "list-roles", host: "h-roles", port: 8123, username: "svc_ceiling", password: "pw", sslEnabled: false })).id;
+      await rawRun(sql`UPDATE rbac_clickhouse_connections SET identity_mode = 'shared_ceiling', system_role = 'chouse_system' WHERE id = ${ceilingId}`);
+      const askedRoles: Array<{ query: string; role?: string }> = [];
+      setExecutorClientForTests(() => ({
+        async query(args: { query: string; role?: string }) {
+          askedRoles.push({ query: args.query, role: args.role });
+          const text = args.query.startsWith("SELECT name FROM system.roles")
+            ? ["ungranted_role", "bad-role", "chouse_system", "finance_rw", "analyst_ro"].join("\n")
+            : args.query === "SHOW GRANTS"
+              ? "GRANT chouse_system, analyst_ro TO svc_ceiling"
+              : "";
+          return { query_id: "q", text: async () => text, json: async () => [] };
+        },
+        async ping() { return { success: true }; },
+        async close() {},
+      }));
+
+      try {
+        const res = await listConnectionClickHouseRoles(ceilingId);
+        expect(res.truncated).toBe(false);
+        expect(res.roles).toEqual([
+          { name: "analyst_ro", grantedToLogin: true, usable: true, isSystemRole: false },
+          { name: "finance_rw", grantedToLogin: false, usable: true, isSystemRole: false },
+          { name: "ungranted_role", grantedToLogin: false, usable: true, isSystemRole: false },
+          { name: "bad-role", grantedToLogin: false, usable: false, isSystemRole: false },
+          { name: "chouse_system", grantedToLogin: true, usable: true, isSystemRole: true },
+        ]);
+        expect(askedRoles.find((q) => q.query.includes("system.roles"))?.role).toBe("chouse_system");
+        expect(askedRoles.find((q) => q.query === "SHOW GRANTS")?.role).toBeUndefined();
+      } finally {
+        await rawRun(sql`DELETE FROM rbac_clickhouse_connections WHERE id = ${ceilingId}`);
+      }
+    });
+
+    it("caps at CLICKHOUSE_DIRECTORY_LIMIT and sets truncated when more roles exist", async () => {
+      const ceilingId = (await createConnection({ name: "many-roles", host: "h-many", port: 8123, username: "svc_many", password: "pw", sslEnabled: false })).id;
+      await rawRun(sql`UPDATE rbac_clickhouse_connections SET identity_mode = 'shared_ceiling', system_role = 'chouse_system' WHERE id = ${ceilingId}`);
+      const many = Array.from({ length: CLICKHOUSE_DIRECTORY_LIMIT + 1 }, (_, i) => `r_${String(i).padStart(4, "0")}`);
+      setExecutorClientForTests(() => ({
+        async query(args: { query: string }) {
+          return { query_id: "q", text: async () => (args.query.includes("system.roles") ? many.join("\n") : ""), json: async () => [] };
+        },
+        async ping() { return { success: true }; },
+        async close() {},
+      }));
+      try {
+        const res = await listConnectionClickHouseRoles(ceilingId);
+        expect(res.truncated).toBe(true);
+        expect(res.roles).toHaveLength(CLICKHOUSE_DIRECTORY_LIMIT);
+      } finally {
+        await rawRun(sql`DELETE FROM rbac_clickhouse_connections WHERE id = ${ceilingId}`);
+      }
+    });
+
+    it("returns 403 with copyable GRANT on ACCESS_DENIED, 503 when unreachable, and 404 when missing", async () => {
+      await expect(listConnectionClickHouseRoles("missing-id")).rejects.toMatchObject({ statusCode: 404 });
+      const ceilingId = (await createConnection({ name: "denied-roles", host: "h-den", port: 8123, username: "svc_den", password: "pw", sslEnabled: false })).id;
+      await rawRun(sql`UPDATE rbac_clickhouse_connections SET identity_mode = 'shared_ceiling', system_role = 'chouse_system' WHERE id = ${ceilingId}`);
+      try {
+        setExecutorClientForTests(() => ({
+          async query() {
+            throw Object.assign(new Error("Not enough privileges. To execute this query, it's necessary to have the grant SHOW ROLES ON *.*. (ACCESS_DENIED)"), { code: "497" });
+          },
+          async ping() { return { success: false }; },
+          async close() {},
+        }));
+        await expect(listConnectionClickHouseRoles(ceilingId)).rejects.toMatchObject({
+          statusCode: 403,
+          code: "CLICKHOUSE_ACCESS_DENIED",
+          details: { grant: "GRANT SHOW ROLES ON *.* TO chouse_system;" },
+        });
+
+        setExecutorClientForTests(() => ({
+          async query() {
+            throw new Error("connect ECONNREFUSED");
+          },
+          async ping() { return { success: false }; },
+          async close() {},
+        }));
+        await expect(listConnectionClickHouseRoles(ceilingId)).rejects.toMatchObject({
+          statusCode: 503,
+          code: "CONNECTION_UNAVAILABLE",
+        });
+      } finally {
+        await rawRun(sql`DELETE FROM rbac_clickhouse_connections WHERE id = ${ceilingId}`);
+      }
+    });
   });
 });

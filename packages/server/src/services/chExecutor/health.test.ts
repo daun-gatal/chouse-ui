@@ -359,7 +359,7 @@ describe("grant lines", () => {
 
   it("allows data grants and a named IMPERSONATE, and forbids what manages or becomes other users", () => {
     const check = (line: string) => forbiddenGrant(parseGrantLine(line));
-    for (const fine of ["GRANT SELECT ON public.* TO r", "GRANT SHOW, KILL QUERY ON *.* TO r", "GRANT ALL ON sales.* TO r", "GRANT CREATE TABLE, ALTER TABLE ON db.* TO r", "GRANT SHOW USERS ON *.* TO r", "GRANT S3, URL ON *.* TO r"]) {
+    for (const fine of ["GRANT SELECT ON public.* TO r", "GRANT SHOW, KILL QUERY ON *.* TO r", "GRANT ALL ON sales.* TO r", "GRANT CREATE TABLE, ALTER TABLE ON db.* TO r", "GRANT SHOW USERS ON *.* TO r", "GRANT SHOW ROLES ON *.* TO r", "GRANT SELECT ON system.roles TO r", "GRANT SELECT ON system.users TO r", "GRANT S3, URL ON *.* TO r"]) {
       expect({ fine, problem: check(fine) }).toEqual({ fine, problem: null });
     }
     for (const bad of ["GRANT CREATE USER ON *.* TO r", "GRANT ALTER ROLE ON *.* TO r", "GRANT ACCESS MANAGEMENT ON *.* TO r", "GRANT ALL ON *.* TO r", "GRANT ALL ON * TO r", "GRANT IMPERSONATE ON * TO r", "GRANT IMPERSONATE ON *.* TO r", "GRANT IMPERSONATE ON alice TO r", "GRANT SET DEFINER ON bob TO r", "GRANT REMOTE ON *.* TO r", "GRANT SELECT ON x.* TO r WITH GRANT OPTION", "GRANT CREATE QUOTA ON *.* TO r", "GRANT ALTER SETTINGS PROFILE ON *.* TO r"]) {

@@ -13,9 +13,11 @@ import {
   checkConnectionIdentity,
   checkNewConnectionIdentity,
   createIdentityConnection,
+  getConnectionClickHouseRoles,
   getConnectionIdentity,
   getMyConnectionIdentities,
   getConnectionRoleMap,
+  grantFromApiError,
   identityCheckFromError,
   kindSupport,
   identityKind,
@@ -251,6 +253,25 @@ describe("Connection identity API", () => {
     expect(method).toBe("POST");
     expect(result.verdict).toBeNull();
     expect(result.identity).toEqual(IDENTITY);
+  });
+
+  it("lists existing ClickHouse roles on a connection and extracts grant hints from access denials", async () => {
+    const payload = {
+      roles: [{ name: "analyst_ro", grantedToLogin: true, usable: true, isSystemRole: false }],
+      truncated: false,
+    };
+    server.use(
+      http.get("/api/rbac/connections/conn-1/identity/clickhouse-roles", () =>
+        HttpResponse.json({ success: true, data: payload }),
+      ),
+    );
+
+    expect(await getConnectionClickHouseRoles("conn-1")).toEqual(payload);
+    expect(grantFromApiError(new ApiError("Denied", 403, "CLICKHOUSE_ACCESS_DENIED", "permission", { grant: "GRANT SHOW ROLES ON *.* TO chouse_system;" }))).toBe(
+      "GRANT SHOW ROLES ON *.* TO chouse_system;",
+    );
+    expect(grantFromApiError(new ApiError("Denied", 403, "FORBIDDEN", "permission", { grant: "x" }))).toBeNull();
+    expect(grantFromApiError(new Error("boom"))).toBeNull();
   });
 });
 

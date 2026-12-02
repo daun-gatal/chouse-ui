@@ -7,14 +7,14 @@ Example: Ann has the ClickHouse user `alice`. On the [personal connection](/docs
 **Admin › Connections**, **Edit** on *Production*, then the **Who can query** tab:
 
 1. Search for Ann's account and select it.
-2. Type `alice` as the ClickHouse user.
+2. Search and choose `alice` from the ClickHouse users breakdown list on the connection.
 3. Press **Add link**.
 
 ![Adding a link on the Who can query tab](/docs/img/app/admin-connection-links.jpg "The links of a connection, and the Add link form below them")
 
 CHouse UI looks the user up in ClickHouse and stores its id, so a different user created later under the same name is not taken for this one. The link starts as **Waiting for the grant**.
 
-If the name is refused, the message says why: the user does not exist, is `default`, is the login of a connection, is already linked to another account, or its name has characters other than letters, digits and underscores.
+Users that cannot be linked (`default`, a connection's login, a remediation login, an unsupported name, or a user already linked to another account) are shown disabled with the reason. If the connection's system role cannot read `system.users` yet, the form shows the `GRANT` statement to run.
 
 ## 2. Hand over the grant
 

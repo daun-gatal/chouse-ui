@@ -65,7 +65,7 @@ ALTER USER svc_chouse DEFAULT ROLE NONE;
 
 The grant on the login itself lets CHouse UI test the server without acting as a real person.
 
-**2. Link accounts.** Open the **Who can query** tab of the connection, pick an account and type its ClickHouse user name. You can do this while the connection is still a shared login; links are not used until the switch. See [Link an account to a ClickHouse user](/docs/guide-link-clickhouse-user/).
+**2. Link accounts.** Open the **Who can query** tab of the connection, pick an account and choose its ClickHouse user from the connection's breakdown list (showing whether `IMPERSONATE` is already granted and disabling users that cannot be linked). You can do this while the connection is still a shared login; links are not used until the switch. See [Link an account to a ClickHouse user](/docs/guide-link-clickhouse-user/).
 
 **3. Run the grants.** The panel shows one statement per waiting link, for the ClickHouse administrator:
 
@@ -79,7 +79,7 @@ GRANT IMPERSONATE ON alice TO chouse_impersonate;  -- ann
 
 ## What CHouse UI checks
 
-Everything the [role ceiling checks](/docs/connection-identity/#what-chouse-ui-checks), and:
+Everything the [role ceiling checks](/docs/connection-identity/#what-chouse-ui-checks) (with `system.users` required on the system role instead of `system.roles` so CHouse UI can list and verify ClickHouse users), and:
 
 | Check | Fails when |
 | --- | --- |

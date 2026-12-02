@@ -55,6 +55,18 @@ export interface RoleMapInput {
   clickhouseRole: string;
 }
 
+export interface ClickHouseRoleOption {
+  name: string;
+  grantedToLogin: boolean;
+  usable: boolean;
+  isSystemRole: boolean;
+}
+
+export interface ConnectionClickHouseRoles {
+  roles: ClickHouseRoleOption[];
+  truncated: boolean;
+}
+
 export interface ConnectionIdentity {
   identityMode: string;
   username: string;
@@ -266,6 +278,19 @@ export async function getConnectionRoleMap(connectionId: string): Promise<RoleMa
 export async function setConnectionRoleMap(connectionId: string, entries: RoleMapInput[]): Promise<RoleMapEntry[]> {
   const result = await api.put<{ entries: RoleMapEntry[] }>(`${base(connectionId)}/role-map`, { entries });
   return result.entries;
+}
+
+/** Lists existing ClickHouse roles on a connection's server for role mapping. */
+export function getConnectionClickHouseRoles(connectionId: string): Promise<ConnectionClickHouseRoles> {
+  return api.get<ConnectionClickHouseRoles>(`${base(connectionId)}/clickhouse-roles`);
+}
+
+/** Extracts a copyable GRANT statement from a `CLICKHOUSE_ACCESS_DENIED` ApiError, if present. */
+export function grantFromApiError(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.code !== "CLICKHOUSE_ACCESS_DENIED") return null;
+  const details = error.details;
+  if (typeof details !== "object" || details === null || !("grant" in details)) return null;
+  return typeof details.grant === "string" && details.grant.trim() ? details.grant : null;
 }
 
 /** Runs the stored login's checks now and stores the outcome. */
