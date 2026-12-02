@@ -33,6 +33,7 @@ import {
   getIdentity,
   createConnectionWithIdentity,
   getRoleMap,
+  listConnectionClickHouseRoles,
   setAccessContact,
   setRoleMap,
   switchIdentity,
@@ -224,6 +225,12 @@ connectionIdentityRoutes.get('/:id/identity/role-map', rbacAuthMiddleware, async
   requireSuperAdmin(c);
   const connection = await load(c);
   return c.json({ success: true, data: { entries: await getRoleMap(connection.id) } });
+});
+
+connectionIdentityRoutes.get('/:id/identity/clickhouse-roles', rbacAuthMiddleware, async (c) => {
+  requireSuperAdmin(c);
+  const connection = await load(c);
+  return c.json({ success: true, data: await listConnectionClickHouseRoles(connection.id) });
 });
 
 connectionIdentityRoutes.put('/:id/identity/role-map', rbacAuthMiddleware, zValidator('json', roleMapSchema), async (c) => {

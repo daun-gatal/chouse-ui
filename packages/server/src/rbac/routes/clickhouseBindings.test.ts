@@ -10,6 +10,10 @@ const mockCreate = mock(async () => OWN);
 const mockConfirm = mock(async () => OWN);
 const mockRecheck = mock(async (id: string) => (id === "b1" ? OWN : OTHER));
 const mockRemove = mock(async () => undefined);
+const mockListClickHouseUsers = mock(async () => ({
+  users: [{ name: "alice", linkable: true, reason: null, impersonateGranted: true }],
+  truncated: false,
+}));
 const mockGet = mock(async (id: string) => (id === "b1" ? OWN : id === "b2" ? OTHER : null));
 const mockGetConnectionById = mock(async (id: string) => (id === "c1" ? { id: "c1", name: "prod" } : null));
 
@@ -21,6 +25,7 @@ mock.module("../services/clickhouseBindings", () => ({
   grantScript: async () => ({ grants: ["GRANT IMPERSONATE ON dave TO chouse_impersonate;  -- dan"], unbound: [{ user: "old", revoke: "REVOKE IMPERSONATE ON old FROM chouse_impersonate;" }] }),
   listBindingsOfConnection: async () => [OWN, OTHER],
   listBindingsOfUser: async (userId: string) => [OWN, OTHER].filter((binding) => binding.userId === userId),
+  listConnectionClickHouseUsers: mockListClickHouseUsers,
   recheckBinding: mockRecheck,
   removeBinding: mockRemove,
 }));
@@ -65,7 +70,7 @@ const data = async (res: Response): Promise<Record<string, unknown>> => ((await 
 describe("binding routes (ADR 0033 §7.4)", () => {
   beforeEach(() => {
     user = { sub: "root", roles: ["super_admin"] };
-    for (const m of [mockCreate, mockConfirm, mockRecheck, mockRemove]) m.mockClear();
+    for (const m of [mockCreate, mockConfirm, mockRecheck, mockRemove, mockListClickHouseUsers]) m.mockClear();
   });
 
   it("only a super admin lists a connection's links, creates, confirms or removes one (goal 11)", async () => {
@@ -73,6 +78,7 @@ describe("binding routes (ADR 0033 §7.4)", () => {
       user = { sub: "ann", roles };
       for (const [method, path, body] of [
         ["GET", "/clickhouse-bindings/connection/c1", undefined],
+        ["GET", "/clickhouse-bindings/connection/c1/clickhouse-users", undefined],
         ["POST", "/clickhouse-bindings/connection/c1", { userId: "ann", clickhouseUser: "alice" }],
         ["POST", "/clickhouse-bindings/b1/confirm", undefined],
         ["DELETE", "/clickhouse-bindings/b1", undefined],
@@ -93,6 +99,7 @@ describe("binding routes (ADR 0033 §7.4)", () => {
     try {
       for (const [method, path, body] of [
         ["GET", "/clickhouse-bindings/connection/c1", undefined],
+        ["GET", "/clickhouse-bindings/connection/c1/clickhouse-users", undefined],
         ["POST", "/clickhouse-bindings/connection/c1", { userId: "ann", clickhouseUser: "alice" }],
         ["POST", "/clickhouse-bindings/b1/confirm", undefined],
         ["DELETE", "/clickhouse-bindings/b1", undefined],
@@ -167,6 +174,17 @@ describe("binding routes (ADR 0033 §7.4)", () => {
       serverVersion: "25.10.7.6",
     });
     expect((await app.request("/clickhouse-bindings/connection/missing")).status).toBe(404);
+  });
+
+  it("lists existing ClickHouse users on a connection for a super admin and answers 404 when missing", async () => {
+    const res = await app.request("/clickhouse-bindings/connection/c1/clickhouse-users");
+    expect(res.status).toBe(200);
+    expect(await data(res)).toEqual({
+      users: [{ name: "alice", linkable: true, reason: null, impersonateGranted: true }],
+      truncated: false,
+    });
+    expect(mockListClickHouseUsers).toHaveBeenCalledWith("c1");
+    expect((await app.request("/clickhouse-bindings/connection/missing/clickhouse-users")).status).toBe(404);
   });
 
   it("creates, confirms and removes with the acting super admin, and validates the body", async () => {
