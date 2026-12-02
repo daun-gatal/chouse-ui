@@ -16,6 +16,7 @@ import {
   confirmBinding,
   createBinding,
   getConnectionBindings,
+  getConnectionClickHouseUsers,
   getMyBindings,
   recheckBinding,
   removeBinding,
@@ -146,5 +147,22 @@ describe("ClickHouse links API", () => {
 
     await expect(removeBinding("b-1")).resolves.toBeUndefined();
     expect(method).toBe("DELETE");
+  });
+
+  it("lists existing ClickHouse users on a connection", async () => {
+    const payload = {
+      users: [{ name: "alice", linkable: true, reason: null, impersonateGranted: true }],
+      truncated: false,
+    };
+    let seen = "";
+    server.use(
+      http.get("/api/rbac/clickhouse-bindings/connection/:connectionId/clickhouse-users", ({ request }) => {
+        seen = new URL(request.url).pathname;
+        return HttpResponse.json({ success: true, data: payload });
+      }),
+    );
+
+    expect(await getConnectionClickHouseUsers("conn 1")).toEqual(payload);
+    expect(seen).toBe("/api/rbac/clickhouse-bindings/connection/conn%201/clickhouse-users");
   });
 });

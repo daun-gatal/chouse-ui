@@ -71,6 +71,18 @@ export interface CreateBindingInput {
   clickhouseUser: string;
 }
 
+export interface ClickHouseUserOption {
+  name: string;
+  linkable: boolean;
+  reason: string | null;
+  impersonateGranted: boolean;
+}
+
+export interface ConnectionClickHouseUsers {
+  users: ClickHouseUserOption[];
+  truncated: boolean;
+}
+
 const BASE = "/rbac/clickhouse-bindings";
 
 const STATE_LABELS: Record<BindingState, string> = {
@@ -105,6 +117,11 @@ export async function recheckBinding<T extends OwnBinding = OwnBinding>(id: stri
 /** Super admin: a connection's links, the grant script, unbound users and readiness. */
 export function getConnectionBindings(connectionId: string): Promise<ConnectionBindings> {
   return api.get<ConnectionBindings>(`${BASE}/connection/${encodeURIComponent(connectionId)}`);
+}
+
+/** Super admin: lists existing ClickHouse users on a connection's server for linking. */
+export function getConnectionClickHouseUsers(connectionId: string): Promise<ConnectionClickHouseUsers> {
+  return api.get<ConnectionClickHouseUsers>(`${BASE}/connection/${encodeURIComponent(connectionId)}/clickhouse-users`);
 }
 
 /** Super admin: links an account to a ClickHouse user on a connection. */

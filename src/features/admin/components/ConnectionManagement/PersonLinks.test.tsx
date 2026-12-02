@@ -4,12 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/api/client";
-import type { AdminBinding, BindingState, ConnectionBindings, CreateBindingInput } from "@/api/clickhouseBindings";
+import type { AdminBinding, BindingState, ConnectionBindings, ConnectionClickHouseUsers, CreateBindingInput } from "@/api/clickhouseBindings";
 import type { ClickHouseConnection, RbacUser } from "@/api/rbac";
 import { useRbacStore } from "@/stores";
-import { clickhouseUserProblem, PersonLinks, readinessLine } from "./PersonLinks";
+import { PersonLinks, readinessLine } from "./PersonLinks";
 
 const getBindings = vi.fn<(connectionId: string) => Promise<ConnectionBindings>>();
+const getChUsers = vi.fn<(connectionId: string) => Promise<ConnectionClickHouseUsers>>();
 const create = vi.fn<(connectionId: string, input: CreateBindingInput) => Promise<AdminBinding>>();
 const confirm = vi.fn<(id: string) => Promise<AdminBinding>>();
 const recheck = vi.fn<(id: string) => Promise<AdminBinding>>();
@@ -28,6 +29,7 @@ vi.mock("@/lib/log", () => ({ log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(
 vi.mock("@/api/clickhouseBindings", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/clickhouseBindings")>()),
   getConnectionBindings: (connectionId: string) => getBindings(connectionId),
+  getConnectionClickHouseUsers: (connectionId: string) => getChUsers(connectionId),
   createBinding: (connectionId: string, input: CreateBindingInput) => create(connectionId, input),
   confirmBinding: (id: string) => confirm(id),
   recheckBinding: (id: string) => recheck(id),
@@ -117,6 +119,17 @@ const EMPTY: ConnectionBindings = {
   readiness: { counts: { pending_grant: 0, active: 0, suspended: 0, disabled: 0 }, jobsWithoutLink: 0 },
 };
 
+const CH_USERS: ConnectionClickHouseUsers = {
+  users: [
+    { name: "erin_ready", linkable: true, reason: null, impersonateGranted: true },
+    { name: "erin_ch", linkable: true, reason: null, impersonateGranted: false },
+    { name: "alice_ch", linkable: false, reason: "Already linked to alice", impersonateGranted: true },
+    { name: "default", linkable: false, reason: "Built-in default user cannot be linked", impersonateGranted: false },
+    { name: "chouse_personal", linkable: false, reason: "Connection login cannot be linked", impersonateGranted: true },
+  ],
+  truncated: false,
+};
+
 function open(connection: ClickHouseConnection = CONNECTION, onChanged = vi.fn()): void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -136,11 +149,13 @@ function row(accountName: string): HTMLElement {
 async function fillLink(user: ReturnType<typeof userEvent.setup>, accountName: string, clickhouseUser: string): Promise<void> {
   const accounts = await screen.findByRole("list", { name: "Accounts" });
   await user.click(within(accounts).getByText(accountName));
-  await user.type(screen.getByLabelText("ClickHouse user"), clickhouseUser);
+  const chUsers = await screen.findByRole("list", { name: "ClickHouse users" });
+  await user.click(within(chUsers).getByText(clickhouseUser));
 }
 
 beforeEach(() => {
   getBindings.mockResolvedValue(LISTING);
+  getChUsers.mockResolvedValue(CH_USERS);
   listUsers.mockResolvedValue({ users: [account("u-alice", "alice"), account("u-erin", "erin")], total: 2, activeCount: 2, inactiveCount: 0 });
 });
 
@@ -158,22 +173,13 @@ describe("readinessLine", () => {
   });
 });
 
-describe("clickhouseUserProblem", () => {
-  it("accepts letters, digits and underscores, and refuses default", () => {
-    expect(clickhouseUserProblem("alice_ch2")).toBeNull();
-    expect(clickhouseUserProblem("")).toBe("Enter the ClickHouse user.");
-    expect(clickhouseUserProblem("alice-ch")).toMatch(/letters, digits and underscores/);
-    expect(clickhouseUserProblem("2alice")).toMatch(/letters, digits and underscores/);
-    expect(clickhouseUserProblem("default")).toBe("The ClickHouse user default cannot be linked to an account.");
-  });
-});
-
 describe("PersonLinks", () => {
   it("lists every link with its account, ClickHouse user, state, reason and last check", async () => {
     open();
 
     const links = await screen.findByRole("region", { name: "Person links" });
     expect(getBindings).toHaveBeenCalledWith("conn-1");
+    expect(getChUsers).toHaveBeenCalledWith("conn-1");
     expect(within(links).getByText("1 active, 1 waiting, 1 suspended, 1 disabled · 2 scheduled queries whose owner has no active link")).toBeTruthy();
     expect(within(row("alice")).getByText("alice@example.com")).toBeTruthy();
     expect(within(row("alice")).getByText("alice_ch")).toBeTruthy();
@@ -265,7 +271,26 @@ describe("PersonLinks", () => {
     expect(screen.getByRole("button", { name: "Add link" })).toBeTruthy();
   });
 
-  it("adds a link, clears the form and reloads the list", async () => {
+  it("shows a breakdown list of ClickHouse users, disables non-linkable ones, and filters by search", async () => {
+    const user = userEvent.setup();
+    open();
+    const list = await screen.findByRole("list", { name: "ClickHouse users" });
+
+    expect(within(list).getByText("Ready to link")).toBeTruthy();
+    expect(within(list).getByText("On server · needs GRANT IMPERSONATE")).toBeTruthy();
+    expect(within(list).getByText("Unavailable")).toBeTruthy();
+    expect(within(list).getByText("default").closest("button")).toHaveProperty("disabled", true);
+    expect(within(list).getByText("Built-in default user cannot be linked")).toBeTruthy();
+    expect(within(list).getByText("alice_ch").closest("button")).toHaveProperty("disabled", true);
+    expect(within(list).getByText("Already linked to alice")).toBeTruthy();
+    expect(within(list).getByText("erin_ready").closest("button")).toHaveProperty("disabled", false);
+
+    await user.type(screen.getByLabelText("ClickHouse user"), "ready");
+    expect(within(list).getByText("erin_ready")).toBeTruthy();
+    expect(within(list).queryByText("erin_ch")).toBeNull();
+  });
+
+  it("adds a link from the breakdown list, clears the form and reloads the list", async () => {
     const user = userEvent.setup();
     const erin = binding("erin", "pending_grant");
     create.mockResolvedValue(erin);
@@ -273,7 +298,7 @@ describe("PersonLinks", () => {
     open();
     await screen.findByRole("region", { name: "Person links" });
 
-    await fillLink(user, "erin", " erin_ch ");
+    await fillLink(user, "erin", "erin_ch");
     await user.click(screen.getByRole("button", { name: "Add link" }));
 
     await waitFor(() => expect(create).toHaveBeenCalledWith("conn-1", { userId: "u-erin", clickhouseUser: "erin_ch" }));
@@ -282,6 +307,26 @@ describe("PersonLinks", () => {
     expect(toast.success).toHaveBeenCalledWith("Linked erin to erin_ch", { description: "It is waiting for the grant below." });
     expect(screen.getByLabelText("ClickHouse user")).toHaveProperty("value", "");
     expect(screen.getByLabelText("Account")).toHaveProperty("value", "");
+  });
+
+  it("shows copyable GRANT and Try again when ClickHouse denies listing users, and refreshes on click", async () => {
+    const user = userEvent.setup();
+    getChUsers.mockRejectedValueOnce(
+      new ApiError("Cannot list ClickHouse users: chouse_system needs SHOW USERS ON *.*.", 403, "CLICKHOUSE_ACCESS_DENIED", "permission", {
+        grant: "GRANT SHOW USERS ON *.* TO chouse_system;",
+      }),
+    );
+    open();
+    const add = await screen.findByRole("region", { name: "Link a person" });
+    const alert = await within(add).findByRole("alert");
+    expect(alert.textContent).toContain("Cannot list ClickHouse users");
+    expect(alert.textContent).toContain("GRANT SHOW USERS ON *.* TO chouse_system;");
+
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("list", { name: "ClickHouse users" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Refresh ClickHouse users" }));
+    await waitFor(() => expect(getChUsers).toHaveBeenCalledTimes(3));
   });
 
   it("says which link is the viewer's own, and tells the panel the readiness is stale after a change", async () => {
@@ -320,37 +365,32 @@ describe("PersonLinks", () => {
     await waitFor(() => expect(listUsers).toHaveBeenCalledWith({ limit: 20, search: "eri" }));
   });
 
-  it("shows the server's message when a link is refused, and keeps the form", async () => {
+  it("shows the server's message when a link is refused, and keeps the chosen ClickHouse user", async () => {
     const user = userEvent.setup();
-    create.mockRejectedValue(new ApiError("ClickHouse has no user named ghost.", 422, "BINDING_USER_NOT_FOUND"));
+    create.mockRejectedValue(new ApiError("ClickHouse has no user named erin_ch.", 422, "BINDING_USER_NOT_FOUND"));
     open();
     await screen.findByRole("region", { name: "Person links" });
 
-    await fillLink(user, "erin", "ghost");
+    await fillLink(user, "erin", "erin_ch");
     await user.click(screen.getByRole("button", { name: "Add link" }));
 
     const add = screen.getByRole("region", { name: "Link a person" });
-    expect((await within(add).findByRole("alert")).textContent).toBe("ClickHouse has no user named ghost.");
-    expect(toast.error).toHaveBeenCalledWith("Couldn't add the link", { description: "ClickHouse has no user named ghost." });
-    expect(screen.getByLabelText("ClickHouse user")).toHaveProperty("value", "ghost");
+    expect((await within(add).findByRole("alert")).textContent).toBe("ClickHouse has no user named erin_ch.");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't add the link", { description: "ClickHouse has no user named erin_ch." });
+    expect(within(add).getByText("erin_ch")).toBeTruthy();
     expect(getBindings).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ["", "Enter the ClickHouse user."],
-    ["erin-ch", /Use letters, digits and underscores/],
-    ["default", "The ClickHouse user default cannot be linked to an account."],
-  ])("refuses the ClickHouse user %j before anything is sent", async (name, message) => {
+  it("asks for the ClickHouse user before anything is sent", async () => {
     const user = userEvent.setup();
     open();
     await screen.findByRole("region", { name: "Person links" });
 
     const accounts = await screen.findByRole("list", { name: "Accounts" });
     await user.click(within(accounts).getByText("erin"));
-    if (name !== "") await user.type(screen.getByLabelText("ClickHouse user"), name);
     await user.click(screen.getByRole("button", { name: "Add link" }));
 
-    expect(within(screen.getByRole("region", { name: "Link a person" })).getByRole("alert").textContent).toMatch(message);
+    expect(within(screen.getByRole("region", { name: "Link a person" })).getByRole("alert").textContent).toBe("Choose the ClickHouse user.");
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -359,7 +399,8 @@ describe("PersonLinks", () => {
     open();
     await screen.findByRole("region", { name: "Person links" });
 
-    await user.type(screen.getByLabelText("ClickHouse user"), "erin_ch");
+    const chUsers = await screen.findByRole("list", { name: "ClickHouse users" });
+    await user.click(within(chUsers).getByText("erin_ch"));
     await user.click(screen.getByRole("button", { name: "Add link" }));
 
     expect(within(screen.getByRole("region", { name: "Link a person" })).getByRole("alert").textContent).toBe("Choose the account.");
