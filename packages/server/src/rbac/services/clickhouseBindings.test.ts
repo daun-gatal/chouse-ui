@@ -8,6 +8,7 @@ import { freshDatabase, rawAll, rawRun } from "../db/migrationTestHarness";
 import {
   bindingCounts,
   checkConnectionBindings,
+  CLICKHOUSE_USERS_LIMIT,
   commentText,
   confirmBinding,
   createBinding,
@@ -15,6 +16,7 @@ import {
   grantScript,
   listBindingsOfConnection,
   listBindingsOfUser,
+  listConnectionClickHouseUsers,
   recheckBinding,
   removeBinding,
   resetBindingsOfConnection,
@@ -53,6 +55,10 @@ function install(): void {
       server.asked.push({ role: args.role, query: args.query });
       if (server.down) throw new Error("connect ECONNREFUSED");
       const text = ((): string => {
+        if (args.query.startsWith("SELECT name FROM system.users")) {
+          if (args.role !== "chouse_system" && args.role !== undefined) throw chError(497, "svc: Not enough privileges");
+          return Object.keys(server.users).sort().join("\n");
+        }
         if (args.query.startsWith("SELECT toString(id) FROM system.users")) {
           if (args.role !== "chouse_system" && args.role !== undefined) throw chError(497, "svc: Not enough privileges");
           return server.users[String(args.query_params?.n)]?.id ?? "";
@@ -407,5 +413,60 @@ describe("bindings between accounts and ClickHouse users (ADR 0033 §7.4)", () =
     // pending → active, active → suspended, suspended → pending, pending → active.
     expect(actions.filter((action) => action === "binding.state_changed")).toHaveLength(4);
     expect(await bindingCounts(personal)).toEqual({ pending_grant: 0, active: 0, suspended: 0, disabled: 0 });
+  });
+
+  describe("listing existing ClickHouse users on a connection", () => {
+    it("lists system.users, marks linkable/impersonable/excluded users, and sorts linkable users first", async () => {
+      await createBinding(personal, "ann", "alice", "root");
+      server.users.default = { id: "id-default", grants: [] };
+      server.users.svc = { id: "id-svc", grants: [] };
+      server.users["bad-user"] = { id: "id-bad", grants: [] };
+      server.users.dave = { id: "id-dave", grants: [] };
+      server.impersonable.delete("bob");
+
+      const res = await listConnectionClickHouseUsers(personal);
+      expect(res.truncated).toBe(false);
+      expect(res.users).toEqual([
+        { name: "carol", linkable: true, reason: null, impersonateGranted: true },
+        { name: "bob", linkable: true, reason: null, impersonateGranted: false },
+        { name: "dave", linkable: true, reason: null, impersonateGranted: false },
+        { name: "alice", linkable: false, reason: "Already linked to ann", impersonateGranted: true },
+        { name: "bad-user", linkable: false, reason: "Name must use letters, digits and underscores", impersonateGranted: false },
+        { name: "default", linkable: false, reason: "Built-in default user cannot be linked", impersonateGranted: false },
+        { name: "svc", linkable: false, reason: "Connection login cannot be linked", impersonateGranted: true },
+      ]);
+      expect(server.asked.find((entry) => entry.query.includes("system.users"))?.role).toBe("chouse_system");
+    });
+
+    it("caps at CLICKHOUSE_USERS_LIMIT and sets truncated when more users exist", async () => {
+      server.users = Object.fromEntries(
+        Array.from({ length: CLICKHOUSE_USERS_LIMIT + 1 }, (_, i) => [`u_${String(i).padStart(4, "0")}`, { id: `id-${i}`, grants: [] }]),
+      );
+      const res = await listConnectionClickHouseUsers(personal);
+      expect(res.truncated).toBe(true);
+      expect(res.users).toHaveLength(CLICKHOUSE_USERS_LIMIT);
+    });
+
+    it("returns 403 with copyable GRANT on ACCESS_DENIED, 503 when unreachable, and 404 when missing", async () => {
+      await expect(listConnectionClickHouseUsers("missing-conn")).rejects.toMatchObject({ statusCode: 404 });
+
+      setExecutorClientForTests(() => ({
+        async query() {
+          throw chError(497, "chouse_system: Not enough privileges. To execute this query, it's necessary to have the grant SHOW USERS ON *.*. (ACCESS_DENIED)");
+        },
+      }));
+      await expect(listConnectionClickHouseUsers(personal)).rejects.toMatchObject({
+        statusCode: 403,
+        code: "CLICKHOUSE_ACCESS_DENIED",
+        details: { grant: "GRANT SHOW USERS ON *.* TO chouse_system;" },
+      });
+
+      install();
+      server.down = true;
+      await expect(listConnectionClickHouseUsers(personal)).rejects.toMatchObject({
+        statusCode: 503,
+        code: "CONNECTION_UNAVAILABLE",
+      });
+    });
   });
 });

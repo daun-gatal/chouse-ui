@@ -19,7 +19,7 @@ import { OBSERVED_SYSTEM_TABLES } from "./observe/systemTables";
 // Catalog
 // ============================================
 
-export type PrivilegeFeatureId = "core" | "monitoring" | "observability" | "query_control" | "data_editing" | "access_admin";
+export type PrivilegeFeatureId = "core" | "monitoring" | "observability" | "query_control" | "clickhouse_roles" | "clickhouse_users" | "data_editing" | "access_admin";
 
 /** A privilege the user must hold everywhere (`*.*`) or on the connection's default database (`db.*`). */
 export interface RequiredPrivilege {
@@ -229,6 +229,13 @@ const PLAIN_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function quoteGrantName(name: string): string {
   if (PLAIN_IDENTIFIER.test(name)) return name;
   return `\`${name.replace(/\\/g, "\\\\").replace(/`/g, "\\`")}\``;
+}
+
+/** Format one copyable GRANT statement for a missing directory privilege. */
+export function formatGrantStatement(grant: string, grantee: string): string {
+  const trimmed = grant.trim();
+  const clause = /\bON\b/i.test(trimmed) ? trimmed : `${trimmed} ON *.*`;
+  return `GRANT ${clause} TO ${quoteGrantName(grantee)};`;
 }
 
 function scopeTarget(scope: RequiredPrivilege["scope"], database: string): string {
@@ -538,8 +545,8 @@ function grantStatements(missing: readonly string[], username: string): string[]
   const groups = new Map<string, { target: string; privileges: string[] }>();
   for (const item of missing) {
     const at = item.lastIndexOf(" ON ");
-    const privilege = item.slice(0, at);
-    const target = item.slice(at + 4);
+    const privilege = at === -1 ? item.trim() : item.slice(0, at);
+    const target = at === -1 ? "*.*" : item.slice(at + 4);
     const key = privilege === "SELECT" ? item : target;
     const group = groups.get(key) ?? { target, privileges: [] };
     group.privileges.push(privilege);
@@ -553,13 +560,42 @@ export interface PrivilegeCheckInput {
   /** The connection's default database; data editing is checked there. */
   database?: string | null;
   /**
-   * For a `shared_ceiling` connection: the system role. The handle passed in
-   * must already name it on its requests. The login itself holds nothing, so
-   * system reads and stopping queries are checked on this role, data editing
-   * comes from each person's mapped role, and ClickHouse users and roles are
-   * unavailable.
+   * For a `shared_ceiling` or `personal` connection: the system role. The handle
+   * passed in must already name it on its requests. The login itself holds nothing,
+   * so system reads, listing ClickHouse roles/users, and stopping queries are
+   * checked on this role, data editing comes from each person's mapped role or
+   * own user, and ClickHouse users and roles management is unavailable.
    */
   ceiling?: { kind: string; systemRole: string };
+}
+
+/** Required directory-read feature for identity-managed connections, checked on the system role. */
+const IDENTITY_DIRECTORY_FEATURE: Record<string, PrivilegeFeature | undefined> = {
+  shared_ceiling: {
+    id: "clickhouse_roles",
+    name: "ClickHouse roles",
+    description: "List ClickHouse roles for role mapping",
+    required: true,
+    systemTables: ["roles"],
+    privileges: [],
+  },
+  personal: {
+    id: "clickhouse_users",
+    name: "ClickHouse users",
+    description: "List and verify ClickHouse users for person links",
+    required: true,
+    systemTables: ["users"],
+    privileges: [],
+  },
+};
+
+function featuresForCheck(ceiling?: PrivilegeCheckInput["ceiling"]): readonly PrivilegeFeature[] {
+  if (!ceiling) return PRIVILEGE_FEATURES;
+  const directory = IDENTITY_DIRECTORY_FEATURE[ceiling.kind];
+  if (!directory) return PRIVILEGE_FEATURES;
+  const insertAt = PRIVILEGE_FEATURES.findIndex((f) => f.id === "data_editing");
+  if (insertAt === -1) return [...PRIVILEGE_FEATURES, directory];
+  return [...PRIVILEGE_FEATURES.slice(0, insertAt), directory, ...PRIVILEGE_FEATURES.slice(insertAt)];
 }
 
 /** Which features a kind checks on the system role; the rest are not the login's to hold. */
@@ -568,6 +604,8 @@ const CEILING_SOURCE: Record<PrivilegeFeatureId, "system_role" | "mapped_role" |
   monitoring: "system_role",
   observability: "system_role",
   query_control: "system_role",
+  clickhouse_roles: "system_role",
+  clickhouse_users: "system_role",
   data_editing: "mapped_role",
   access_admin: "unavailable",
 };
@@ -580,7 +618,8 @@ const CEILING_SOURCE: Record<PrivilegeFeatureId, "system_role" | "mapped_role" |
  */
 export async function checkConnectionPrivileges(client: ChExecutor, input: PrivilegeCheckInput): Promise<PrivilegeReport> {
   const database = input.database?.trim() || "default";
-  const tables = [...new Set(PRIVILEGE_FEATURES.flatMap((f) => f.systemTables))];
+  const activeFeatures = featuresForCheck(input.ceiling);
+  const tables = [...new Set(activeFeatures.flatMap((f) => f.systemTables))];
   const [probes, grantSets, tree, databaseNames] = await Promise.all([
     mapLimit(tables, 8, (table) => probeTable(client, table)),
     loadGrantSets(client),
@@ -590,7 +629,7 @@ export async function checkConnectionPrivileges(client: ChExecutor, input: Privi
   const probeOf = new Map(tables.map((table, i) => [table, probes[i]]));
 
   const grantee = input.ceiling ? input.ceiling.systemRole : input.username;
-  const features = PRIVILEGE_FEATURES.map((feature): PrivilegeFeatureReport => {
+  const features = activeFeatures.map((feature): PrivilegeFeatureReport => {
     const ceilingSource = input.ceiling ? CEILING_SOURCE[feature.id] : undefined;
     const source = ceilingSource === "mapped_role" && input.ceiling?.kind === "personal" ? "person" : ceilingSource;
     if (source === "mapped_role" || source === "person" || source === "unavailable") {

@@ -63,7 +63,7 @@ ALTER USER svc_chouse_ceiling DEFAULT ROLE NONE;
    ![A new role-ceiling connection on the ClickHouse login tab](/docs/img/app/admin-connection-create.jpg "New connection, Role ceiling chosen: the hint says the user needs no grants of its own, with the script for the administrator, Test and Create")
 
    **Existing shared-login connection:** choose **Role ceiling** on its ClickHouse login tab. The hint names the current user when it has grants of its own and offers two ways: enter a **new empty user** (recommended: the current user keeps working until you save), or have the administrator **empty the current user** (queries fail from that moment until you save). Press **Test**, then **Save**. The kind, the user and the role names are stored together.
-3. **Who can query** opens next. Map each CHouse role that should use the connection to a ClickHouse role, including your own: until its role is mapped, a person's statements are refused. The Connections list shows how many roles are mapped, and a connection nobody can query yet cannot be made the default.
+3. **Who can query** opens next. Map each CHouse role that should use the connection by choosing an existing ClickHouse role from the breakdown list (grouped into roles already granted to the login and roles on the server that still need `GRANT`), including your own: until its role is mapped, a person's statements are refused. The Connections list shows how many roles are mapped, and a connection nobody can query yet cannot be made the default.
 
 ![The ClickHouse login tab of a role-ceiling connection](/docs/img/app/admin-connection-identity.jpg "A role-ceiling connection: its kind, server, user, default database, system role and access contact, with Test and Save")
 
@@ -102,7 +102,7 @@ The checks run before a switch, when you press **Re-run checks** on the ClickHou
 | The user holds no grant of its own | `SHOW GRANTS` lists a direct grant, a default role, or a role `WITH ADMIN OPTION` |
 | Its roles hold nothing that manages or becomes other users | A role (or a role granted to it) can create, alter or drop users, roles, policies, quotas or profiles, holds a grant `WITH GRANT OPTION`, or can impersonate every user |
 | A request that names no role reads no data | Such a request can read `system.processes`, `system.query_log` or a table. If the user holds no grant, the server setting `select_from_system_db_requires_grant` is off |
-| The system role can read system tables | The role is not granted to the user, cannot read `system.processes`, or the server is older than 24.4 |
+| The system role can read system tables | The role is not granted to the user, cannot read `system.processes` or `system.roles` (needed to list ClickHouse roles), or the server is older than 24.4 |
 | No connection of another kind uses the same user | Another connection with the same host, port and user has a different kind. Each kind needs its own ClickHouse user |
 | The remediation credential | It can manage users or impersonate |
 

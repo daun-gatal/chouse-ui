@@ -13,6 +13,10 @@ const mockSwitch = mock(async () => PASS as typeof PASS | typeof FAIL);
 const mockCheck = mock(async () => ({ result: PASS, resolved: {} }));
 const mockSetRoleMap = mock(async () => [{ roleId: "r1", roleName: "analyst", clickhouseRole: "analyst_ro" }]);
 const mockGetRoleMap = mock(async () => [] as Array<{ roleId: string; roleName: string; clickhouseRole: string }>);
+const mockListClickHouseRoles = mock(async () => ({
+  roles: [{ name: "analyst_ro", grantedToLogin: true, usable: true, isSystemRole: false }],
+  truncated: false,
+}));
 const mockSetContact = mock(async () => undefined);
 const mockRecheck = mock(async () => PASS.verdict);
 const mockAudit = mock(async () => undefined);
@@ -38,6 +42,7 @@ mock.module("../services/connectionIdentity", () => ({
   createConnectionWithIdentity: mockCreate,
   getIdentity: async () => IDENTITY,
   getRoleMap: mockGetRoleMap,
+  listConnectionClickHouseRoles: mockListClickHouseRoles,
   setAccessContact: mockSetContact,
   setRoleMap: mockSetRoleMap,
   switchIdentity: mockSwitch,
@@ -84,7 +89,7 @@ const CREATE = { ...CHANGE, name: "prod", host: "ch.internal", port: 8443, sslEn
 describe("connection identity routes (ADR 0033 §5, §6)", () => {
   beforeEach(() => {
     roles = ["super_admin"];
-    for (const m of [mockSwitch, mockCheck, mockSetRoleMap, mockGetRoleMap, mockSetContact, mockRecheck, mockAudit, mockCreate]) m.mockClear();
+    for (const m of [mockSwitch, mockCheck, mockSetRoleMap, mockGetRoleMap, mockListClickHouseRoles, mockSetContact, mockRecheck, mockAudit, mockCreate]) m.mockClear();
     mockCreate.mockImplementation(async () => ({ result: PASS, connection: { id: "new-1", name: "created" } }));
     mockGetConnectionById.mockImplementation(async () => CONNECTION);
     mockSwitch.mockImplementation(async () => PASS);
@@ -99,6 +104,7 @@ describe("connection identity routes (ADR 0033 §5, §6)", () => {
         ["PUT", "/connections/c1/identity", CHANGE],
         ["PUT", "/connections/c1/identity/contact", { accessContact: "x" }],
         ["GET", "/connections/c1/identity/role-map", undefined],
+        ["GET", "/connections/c1/identity/clickhouse-roles", undefined],
         ["PUT", "/connections/c1/identity/role-map", { entries: [] }],
         ["POST", "/connections/c1/identity/recheck", undefined],
         ["POST", "/connections/identity", CREATE],
@@ -133,7 +139,7 @@ describe("connection identity routes (ADR 0033 §5, §6)", () => {
       expect((await app.request("/connections/c1/identity/role-map", json("PUT", { entries: [] }))).status).toBe(403);
       expect(mockSwitch).not.toHaveBeenCalled();
       expect(mockSetRoleMap).not.toHaveBeenCalled();
-      for (const [method, path, body] of [["GET", "/connections/c1/identity", undefined], ["POST", "/connections/c1/identity/check", CHANGE], ["GET", "/connections/c1/identity/role-map", undefined], ["POST", "/connections/c1/identity/recheck", undefined]] as const) {
+      for (const [method, path, body] of [["GET", "/connections/c1/identity", undefined], ["POST", "/connections/c1/identity/check", CHANGE], ["GET", "/connections/c1/identity/role-map", undefined], ["GET", "/connections/c1/identity/clickhouse-roles", undefined], ["POST", "/connections/c1/identity/recheck", undefined]] as const) {
         expect({ path, status: (await app.request(path, json(method, body))).status }).toEqual({ path, status: 200 });
       }
     } finally {
@@ -165,6 +171,7 @@ describe("connection identity routes (ADR 0033 §5, §6)", () => {
         ["PUT", "/connections/c1/identity", CHANGE],
         ["PUT", "/connections/c1/identity/contact", { accessContact: "x" }],
         ["GET", "/connections/c1/identity/role-map", undefined],
+        ["GET", "/connections/c1/identity/clickhouse-roles", undefined],
         ["PUT", "/connections/c1/identity/role-map", { entries: [] }],
         ["POST", "/connections/c1/identity/recheck", undefined],
         ["POST", "/connections/identity", CREATE],
@@ -214,6 +221,19 @@ describe("connection identity routes (ADR 0033 §5, §6)", () => {
     expect(body.error.details.verdict.checks[0].id).toBe("empty_login");
     const details = expectRefusalAudit("connection.identity_switched");
     expect(details.failedCheck).toBe("empty_login");
+  });
+
+  it("lists existing ClickHouse roles on the connection for a super admin and answers 404 when missing", async () => {
+    const res = await app.request("/connections/c1/identity/clickhouse-roles");
+    expect(res.status).toBe(200);
+    expect((await res.json()).data).toEqual({
+      roles: [{ name: "analyst_ro", grantedToLogin: true, usable: true, isSystemRole: false }],
+      truncated: false,
+    });
+    expect(mockListClickHouseRoles).toHaveBeenCalledWith("c1");
+
+    mockGetConnectionById.mockImplementationOnce(async () => null);
+    expect((await app.request("/connections/nope/identity/clickhouse-roles")).status).toBe(404);
   });
 
   it("replaces the role map and audits the before and after", async () => {

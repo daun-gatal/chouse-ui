@@ -29,6 +29,7 @@ import {
   grantScript,
   listBindingsOfConnection,
   listBindingsOfUser,
+  listConnectionClickHouseUsers,
   recheckBinding,
   removeBinding,
   type BindingView,
@@ -71,6 +72,14 @@ function own(binding: BindingView): Record<string, unknown> {
 clickhouseBindingsRoutes.get('/mine', rbacAuthMiddleware, async (c) => {
   const user = getRbacUser(c);
   return c.json({ success: true, data: { bindings: (await listBindingsOfUser(user.sub)).map(own) } });
+});
+
+clickhouseBindingsRoutes.get('/connection/:connectionId/clickhouse-users', rbacAuthMiddleware, async (c) => {
+  requireSuperAdmin(c);
+  const connectionId = requireParam(c, 'connectionId');
+  const connection = await getConnectionById(connectionId);
+  if (!connection) throw AppError.notFound('Connection not found');
+  return c.json({ success: true, data: await listConnectionClickHouseUsers(connectionId) });
 });
 
 clickhouseBindingsRoutes.get('/connection/:connectionId', rbacAuthMiddleware, async (c) => {
