@@ -5,7 +5,8 @@
  * pass; an optional feature (ClickHouse access admin) only warns (ADR 0031).
  *
  * System tables are checked by reading them (`LIMIT 0`), which is exact for
- * grants inherited through roles and for partial revokes. Privileges that
+ * grants inherited through roles and for partial revokes. The one exception
+ * is `parts_columns`, too slow to read on a large server. Privileges that
  * cannot be tried safely (KILL QUERY, CREATE USER, CREATE TABLE …) are
  * checked against the user's own `SHOW GRANTS`, resolved through the
  * privilege tree in `system.privileges`.
@@ -479,9 +480,24 @@ async function textRows(client: ChExecutor, query: string): Promise<string[]> {
   return text.split("\n").filter((line) => line.trim().length > 0);
 }
 
+/**
+ * ClickHouse lists every column of every part before it applies `LIMIT 0` to
+ * system.parts_columns, which times out on a large server (issue #452).
+ * Describing the SELECT applies the same grants without reading. Keep this to
+ * tables that need it: some check access only when read (system.users needs
+ * SHOW USERS on servers that don't require grants for system tables), and
+ * describing those would pass a user who can't read them.
+ */
+const DESCRIBED_TABLES: ReadonlySet<string> = new Set(["parts_columns"]);
+
+function probeQuery(table: string): string {
+  const select = `SELECT * FROM system.${table}`;
+  return DESCRIBED_TABLES.has(table) ? `DESCRIBE TABLE (${select})` : `${select} LIMIT 0`;
+}
+
 async function probeTable(client: ChExecutor, table: string): Promise<TableProbe> {
   try {
-    const result = await client.query({ query: `SELECT * FROM system.${table} LIMIT 0`, format: "JSONEachRow" });
+    const result = await client.query({ query: probeQuery(table), format: "JSONEachRow" });
     await result.json();
     return { kind: "ok" };
   } catch (error) {

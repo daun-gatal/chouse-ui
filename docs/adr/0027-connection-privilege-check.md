@@ -30,6 +30,10 @@ connections that existed before 0016 kept working.
    server doesn't have (`UNKNOWN_TABLE`, or one that needs config it lacks) is
    *not available* and doesn't count, except `system.query_log`, which every
    server creates lazily and is then checked from the grants.
+   *Update (issue #452):* `system.parts_columns` is checked with
+   `DESCRIBE TABLE (SELECT * …)`, because `LIMIT 0` still lists every column of
+   every part and timed out on large servers. The other tables stay read: some
+   check access only then.
 3. **Other privileges are checked from `SHOW GRANTS`**, never by trying them.
    `SHOW GRANTS FINAL` folds in every role where the server supports it; older
    servers get `SHOW GRANTS FOR` each enabled role. `system.privileges` gives the

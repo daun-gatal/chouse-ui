@@ -22,7 +22,7 @@ Data editing is checked on the connection's **default database** (`default` when
 
 ## How the check works
 
-- **System tables** are read with `LIMIT 0`, so a grant that comes through a role, or a revoke on one table, counts exactly as ClickHouse applies it. A table the server doesn't have, such as `system.crash_log` on a server that never crashed, or `system.distributed_ddl_queue` without Keeper, is shown as *not available* and doesn't count — except `system.query_log`, which every server creates on its first flush, so its grant is checked even before the table exists.
+- **System tables** are read with `LIMIT 0` (`system.parts_columns`, which is slow to read on a large server, is described instead), so a grant that comes through a role, or a revoke on one table, counts exactly as ClickHouse applies it. A table the server doesn't have, such as `system.crash_log` on a server that never crashed, or `system.distributed_ddl_queue` without Keeper, is shown as *not available* and doesn't count — except `system.query_log`, which every server creates on its first flush, so its grant is checked even before the table exists.
 - **Other privileges** are checked against the user's own `SHOW GRANTS`, with roles expanded (`SHOW GRANTS FINAL` where the server supports it, each enabled role on older servers) and ClickHouse's privilege tree from `system.privileges`, so `ALL`, `ACCESS MANAGEMENT` or `ALTER` cover the privileges under them.
 - The check needs no privilege of its own and changes nothing on the server.
 
