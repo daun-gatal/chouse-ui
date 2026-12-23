@@ -16,7 +16,7 @@ The installer verifies `sha256sum` (or `shasum` on stock macOS), installs to `/u
 
 Or download `chouse-cli_<os>_<arch>.tar.gz` (+`.sig`/`.pem` cosign signature) + `checksums.txt` from a `cli-v*` GitHub Release — cut only when `cli/` changes, via `cli-release.yml` — verify (`sha256sum -c checksums.txt`), and put `chouse` on `PATH`. Shell completions: `chouse completion bash|zsh|fish|powershell`.
 
-Requires Go 1.23+ to build from source (`cd cli && go build ./cmd/chouse`). CLI 1.0 targets servers 3.14.0 and later; `chouse status` reports the server version and whether this CLI supports it.
+Requires Go 1.25+ to build from source (`cd cli && go build ./cmd/chouse`). CLI 1.0 targets servers 3.14.0 and later; `chouse status` reports the server version and whether this CLI supports it.
 
 ## Log in
 

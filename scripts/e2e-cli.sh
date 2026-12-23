@@ -13,7 +13,7 @@
 #
 # Target environment: DOCKER_HOST=tcp://opencode-dind:2375
 #
-# Preconditions: docker client pointed at DinD, Go 1.23+ locally, no other
+# Preconditions: docker client pointed at DinD, Go 1.25+ locally, no other
 # chouse-ui-local stack running (sequential runs only). The login route is
 # rate-limited (10/15m/IP), so do not loop this script tightly.
 #
