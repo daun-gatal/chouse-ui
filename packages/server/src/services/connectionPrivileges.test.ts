@@ -192,7 +192,8 @@ function fakeClient(server: FakeServer): { client: ChExecutor; queries: string[]
   const client = {
     query: async ({ query }: { query: string }) => {
       queries.push(query);
-      const table = /^SELECT \* FROM system\.(\w+) LIMIT 0$/.exec(query)?.[1];
+      const probe = /^(?:DESCRIBE TABLE \(SELECT \* FROM system\.(\w+)\)|SELECT \* FROM system\.(\w+) LIMIT 0)$/.exec(query);
+      const table = probe?.[1] ?? probe?.[2];
       if (table) {
         const failure = server.tables?.[table];
         if (failure) throw new FakeClickHouseError(failure.type, failure.message ?? `${failure.type} on ${table}`);
@@ -311,6 +312,23 @@ describe("checkConnectionPrivileges", () => {
     const withGrant = await checkConnectionPrivileges(fakeClient({ grantsFinal: FULL_GRANTS, tables: lazy }).client, { username: "u" });
     expect(feature(withGrant, "monitoring").unavailable).toEqual(["system.query_log"]);
     expect(withGrant.ok).toBe(true);
+  });
+
+  it("describes parts_columns instead of reading it, and reads every other table", async () => {
+    const { client, queries } = fakeClient({ grantsFinal: FULL_GRANTS });
+    await checkConnectionPrivileges(client, { username: "u" });
+    // Reading parts_columns lists every column of every part, even with LIMIT 0 (#452).
+    expect(queries).not.toContain("SELECT * FROM system.parts_columns LIMIT 0");
+    // The rest are read: system.users and others check access only then.
+    expect(queries.filter((q) => q.startsWith("DESCRIBE"))).toEqual(["DESCRIBE TABLE (SELECT * FROM system.parts_columns)"]);
+    expect(queries).toContain("SELECT * FROM system.users LIMIT 0");
+  });
+
+  it("reports a missing parts_columns grant from the describe", async () => {
+    const { client } = fakeClient({ grantsFinal: FULL_GRANTS, tables: { parts_columns: { type: "ACCESS_DENIED", message: "Not enough privileges" } } });
+    const report = await checkConnectionPrivileges(client, { username: "u" });
+    expect(report.ok).toBe(false);
+    expect(feature(report, "monitoring").missing).toEqual(["SELECT ON system.parts_columns"]);
   });
 
   it("fails a feature whose check errored, without inventing a grant", async () => {

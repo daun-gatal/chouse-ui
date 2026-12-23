@@ -120,7 +120,7 @@ describe("connection identity (ADR 0033 §5, §6)", () => {
               if (asRole) return "1";
               throw Object.assign(new Error("Not enough privileges (ACCESS_DENIED)"), { code: "497" });
             }
-            if (/^SELECT \* FROM system\.\w+ LIMIT 0$/.test(args.query) && !asRole) throw Object.assign(new Error("Not enough privileges. (ACCESS_DENIED)"), { code: "497", type: "ACCESS_DENIED" });
+            if (/^(?:DESCRIBE TABLE \(SELECT \* FROM system\.\w+\)|SELECT \* FROM system\.\w+ LIMIT 0)$/.test(args.query) && !asRole) throw Object.assign(new Error("Not enough privileges. (ACCESS_DENIED)"), { code: "497", type: "ACCESS_DENIED" });
             return "";
           })();
           return { query_id: "q", text: async () => text, json: async () => (args.query.startsWith("SELECT version()") ? [{ version: "26.5.7.64" }] : []) };
