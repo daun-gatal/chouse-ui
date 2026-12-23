@@ -2,7 +2,7 @@
 
 ## Overview
 
-The `chouse` command-line client for CHouse UI: a standalone Go module (`github.com/daun-gatal/chouse-ui/cli`, Go 1.23, cobra) that operates a CHouse UI server from terminals, scripts, CI and AI agents using a personal access token (`ch_pat_…`). It versions and releases independently of the app: the version line lives in [`VERSION`](./VERSION) (tags `cli-vX`, fragments in `changelogs/cli/unreleased/`). User-facing docs: [`docs/cli.md`](../docs/cli.md).
+The `chouse` command-line client for CHouse UI: a standalone Go module (`github.com/daun-gatal/chouse-ui/cli`, Go 1.25, cobra) that operates a CHouse UI server from terminals, scripts, CI and AI agents using a personal access token (`ch_pat_…`). It versions and releases independently of the app: the version line lives in [`VERSION`](./VERSION) (tags `cli-vX`, fragments in `changelogs/cli/unreleased/`). User-facing docs: [`docs/cli.md`](../docs/cli.md).
 
 ## Subdirectories & Boundaries
 

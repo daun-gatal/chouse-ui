@@ -67,13 +67,13 @@
     "dagre": "^0.8.5",
     "date-fns": "^4.1.0",
     "diff": "^8.0.3",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "framer-motion": "^12.23.25",
     "highlight.js": "^11.11.1",
     "html-to-image": "^1.11.13",
     "lucide-react": "^0.544.0",
     "monaco-editor": "^0.53.0",
-    "papaparse": "^5.5.3",
+    "papaparse": "^5.7.1",
     "react": "^19.2.0",
     "react-day-picker": "^9.11.3",
     "react-dom": "^19.2.0",
@@ -117,7 +117,7 @@
     "msw": "^2.12.7",
     "node-localstorage": "^3.0.5",
     "typescript": "^5.9.3",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^4.1.12"
   },
   "browserslist": [
@@ -127,7 +127,7 @@
   ],
   "overrides": {
     "lodash": "^4.18.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "picomatch": "^4.0.4",
     "ws": "^8.23.0",
     "cross-spawn": "^7.1.0",
@@ -137,7 +137,10 @@
     "shell-quote": "^1.9.0",
     "qs": "^6.16.1",
     "@hono/node-server": "^2.1.6",
-    "hono": "^4.13.16",
+    "hono": "^4.13.26",
+    "es-toolkit": "^1.53.1",
+    "parse5": "^8.1.1",
+    "semver": "^6.3.2",
     "@node-saml/node-saml": {
       "@xmldom/xmldom": "^0.8.15"
     },
