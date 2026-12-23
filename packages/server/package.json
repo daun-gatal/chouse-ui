@@ -1,6 +1,6 @@
 {
   "name": "@chouseui/server",
-  "version": "3.18.2",
+  "version": "3.18.3",
   "type": "module",
   "scripts": {
     "dev": "bun run --watch src/index.ts",
