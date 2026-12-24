@@ -2,7 +2,7 @@
 
 CHouse Lead is an AI bot that runs on the maintainer's own computer, in [Orca](https://orca.dev). It takes an issue from "is this real?" to a pull request that is ready to merge. Its replies on an issue come from `orca-bots`. Its commits, pull requests and the note it leaves when it merges come from the maintainer's account.
 
-**Status: not switched on yet.** The rules and scripts are here first. After that it practises: it checks issues and writes plans, but builds nothing.
+**Status: practice.** Until the maintainer ends it, the bot checks issues and writes plans, but builds nothing.
 
 ## If you reported an issue
 
@@ -38,19 +38,27 @@ Pull requests from contributors are reviewed and merged by the maintainer, not b
 
 ## For the maintainer
 
-**Start it:** add a comment `@orca-bots chouse-lead please handle this`. The short name is needed, because `@orca-bots` alone doesn't say which of your bots you mean; the bot's "How to ask" line in Orca shows the exact words. You can limit the job in the same comment, for example "only investigate". Write the mention yourself, in a comment: one inside the issue's own text, or posted by another app, may not reach it.
+**Start it:** add this comment to the issue:
+
+```text
+@orca-bots chouse-lead please handle this
+```
+
+**Always include `chouse-lead`.** `@orca-bots` is the one GitHub app that all Orca bots share. Without the name, Orca asks which bot you mean, or wakes your default one. In the first test the bot answered in 13 seconds. You can limit the job in the same comment, for example "only investigate". Write the mention yourself, in a comment: one inside the issue's own text, or posted by another app, may not reach it.
 
 A mention means **"please look at this"**. It never approves a plan or a merge.
 
+**Agents:** never post a mention for the maintainer. Orca only reacts to one a person posts, so give them the full comment to paste.
+
 **You are asked in Orca,** not on GitHub, about every plan for now, everything on the "ask first" list, and every merge. No answer always means wait. The list and the levels are in [`.rules/LEAD_BOT.md`](../.rules/LEAD_BOT.md).
 
-**Stop it:** mention it with "stop", or tell it in Orca. To stop everything, tell it in Orca to stop its workers, then turn the bot off there.
+**Stop it:** comment `@orca-bots chouse-lead stop`, or tell it in Orca. To stop everything, tell it in Orca to stop its workers, then turn the bot off there.
 
 ### Setup
 
 1. Create the bot in Orca, with Claude as its agent, and connect GitHub for this repository only.
 2. Keep **Who can ask** to yourself, and add no automations that start on GitHub events: those start for anyone who can write here.
-3. Set its permission to **Ask for approval**. Orca advises that for bots that read what outsiders write.
+3. Set its permission to **Approve for me**, where an automatic check reviews its commands, or to **Ask for approval**, where you do. Never leave it on **Full access**, the default: this bot reads what outsiders write.
 4. Copy `scripts/bot/agent_guard.py` to `.claude/` in the bot's home folder, with a `settings.json` there that runs `agent_guard.py lead || exit 2` before every Bash, Monitor, Edit, Write and MCP call. Copy it again after the script changes here.
 5. Run `scripts/bot/install-hook.sh` in your clone.
 
