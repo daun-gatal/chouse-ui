@@ -14,7 +14,8 @@ NEVER = [
     # shortened options, patterns, wrappers
     "git push origin 'refs/heads/*'", "git push origin :", "git push --no-verif origin x",
     "git push --forc origin x", "git push --al origin", "git push --mirr",
-    "git subtree push --prefix=x origin main", "git push origin 'x:pre*'",
+    "git subtree push --prefix=x origin main", "git subtree push --prefix=x origin HEAD:main",
+    "git subtree push -P x origin refs/heads/main", "git push origin 'x:pre*'",
     "rtk git push origin main", "flock x git push origin main", "watch git push origin main",
     "flock x -c 'git push origin main'", "watch 'git push origin preview'",
     "env -S 'git push origin main'",
@@ -41,7 +42,7 @@ NEVER = [
     'cat <<EOF\n$(git push origin main)\nEOF',
 ]
 OWNER = [
-    "git push --tag", "git push --follow-tag origin x", "git push origin v2",
+    "git push --tag", "git push --follow-tag origin x", "git push origin v2", "git push origin v3-beta1",
     "docker compose --profile lab push", "docker compose --env-file .env push",
     "docker compose --project-directory x push", "docker-compose push", "docker image push x",
     "docker buildx build -o type=image,push=true .", "docker buildx build --output type=registry .",
@@ -49,6 +50,9 @@ OWNER = [
     "npm --registry https://r publish", "npm --access public publish", "npm pub",
     "bunx npm publish", "yarn npm publish", "yarn workspace x publish", "npm run-script release",
     "helm --kubeconfig x push a oci://x", "helm --registry-config x push a b",
+    "gh pr create --title x --body y", "gh pr create --fill", "gh pr new -t '--base preview'",
+    "docker --tlscacert ca.pem push img", "docker model push x",
+    "npm --loglevel silent publish", "pnpm -w publish", "npm -w pkg publish",
     "gh pr create --base main", "gh pr edit 1 --base main", "gh pr edit 1 -B main",
     "gh pr create --title x --base=main", "gh api repos/o/r/pulls/1 -X PATCH -f base=main",
     "gh api graphql -f query='mutation{resolveReviewThread(input:{}){x} mergePullRequest(input:{}){x}}'",
@@ -118,7 +122,8 @@ FINE = [
     "git push origin feat/v2", "git push origin --delete feat/x",
     "git fetch origin main", "git merge origin/main", "git config core.hooksPath",
     "git commit -m 'never git push origin main'", "gh pr view 1 --json mergeable",
-    "gh pr create --title 'x' --body-file b.md", "gh pr checks 1 --watch",
+    "gh pr create --base preview --title 'x' --body-file b.md", "gh pr edit 1 --title x",
+    "docker buildx build --cache-to type=registry,ref=x .", "gh pr checks 1 --watch",
     "gh workflow list", "gh secret list", "gh release view v3.18.3", "gh run watch 1",
     "gh api repos/a/b/pulls/1/files", "gh api -X PATCH repos/a/b/pulls/1 -F body=@x",
     "curl -s http://localhost:5521/health", "python3 scripts/bot/pr_gate.py ready 1",
@@ -229,6 +234,7 @@ class Guard(unittest.TestCase):
     def test_lead_cannot_change_its_limits_from_the_shell(self):
         for c in ("cat x > .claude/settings.json", "cp y /b/.claude/agent_guard.py",
                   "echo x | tee -a .claude/settings.local.json", "cp settings.json /b/.claude/",
+                  "cp x .claude/settings.json -f",
                   "git checkout x -- .claude/settings.json", "git rm .claude/settings.json",
                   "truncate -s0 .claude/settings.json", "sed -i x scripts/bot/agent_guard.py"):
             self.assertEqual((judge(c, "lead") or ["-"])[0], "deny", c)

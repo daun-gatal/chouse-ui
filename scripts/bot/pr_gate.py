@@ -45,7 +45,8 @@ ASK_FIRST = {
         "src/api/client.ts", "src/api/oauth.ts", "src/api/rbac.ts", "src/stores/auth.ts",
         "src/stores/rbac.ts", "src/hooks/useAuth.ts", "src/utils/sessionCleanup.ts",
         "src/lib/permissionCategories.ts", "src/components/common/PermissionGuard.tsx",
-        "src/features/auth/*", "src/features/rbac/*", "src/pages/OAuthConnect.tsx",
+        "src/features/auth/*", "src/features/rbac/*", "src/features/admin/*",
+        "src/components/common/RestrictedRoute.tsx", "src/pages/OAuthConnect.tsx",
         "cli/internal/api/*", "cli/internal/config/*", "cli/internal/safety/*",
         "cli/internal/cli/auth.go", "cli/internal/cli/identity.go",
     ],
@@ -55,6 +56,9 @@ ASK_FIRST = {
         f"{SERVER}/utils/sqlIdentifier*", f"{SERVER}/routes/query.ts",
         f"{SERVER}/routes/explorer.ts", f"{SERVER}/routes/upload.ts",
         f"{SERVER}/routes/remediation.ts",
+        # The pages and the CLI build SQL too.
+        "src/helpers/*[sS]ql*", "src/api/query.ts", "src/hooks/useQuery.ts",
+        "src/features/explorer/*", "cli/internal/cli/query.go",
     ],
     "AI tools and what they may do": [
         f"{SERVER}/services/ai/*", f"{SERVER}/services/agents/*",
@@ -113,7 +117,7 @@ REBUILT = ["node_modules/", "*/node_modules/", "dist/", "docs/portfolio/dist/",
            "packages/server/data/rbac.db-wal"]
 # What builds write, besides copies of files that git has.
 BUILT = ["*.js", "*.css", "*.html", "*.map", "*.ttf", "*.woff", "*.woff2", "sitemap.xml",
-         "chouse-cli_*", "checksums.txt", "*[-.]????????.svg", "*[-.]????????.png",
+         "chouse-cli_*", "checksums.txt", 
          ".docs-pages.json", "search-index.json"]
 # Never disposable, wherever it is, unless git has it.
 PRECIOUS = [".env*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",
@@ -123,6 +127,10 @@ PRECIOUS = [".env*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*
 def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True,
                           text=True, check=True).stdout
+
+
+# A name with a build's hash in it. Eight digits are more likely a date.
+HASHED = re.compile(r".+[-.](?!\d{8}\.)[\w-]{8}\.(?:svg|png)$")
 
 
 def matches(path, patterns):
@@ -318,7 +326,7 @@ def strays(path, tracked):
     for folder in ("dist", "packages/server/dist", "docs/portfolio/dist", "cli/dist"):
         for here, _, names in os.walk(path / folder):
             for name in sorted(names):
-                if name not in known and not matches(name, BUILT):
+                if name not in known and not matches(name, BUILT) and not HASHED.match(name):
                     yield str((Path(here) / name).relative_to(path))
 
 

@@ -251,7 +251,8 @@ def git(words):
     if words[:1] and words[0] in ("checkout", "restore", "rm", "mv"):
         return ("limits", "changing its own limits") if any(map(LIMITS.search, words)) else None
     if words[:2] == ["subtree", "push"]:
-        to = positionals(words[2:], ("-P", "--prefix"))[-1:]
+        to = [w.split(":")[-1].removeprefix("refs/heads/")
+              for w in positionals(words[2:], ("-P", "--prefix"))[-1:]]
         return ("never", "pushes to main or preview") if PROTECTED & set(to) else None
     if words[:1] != ["push"]:
         return None
@@ -274,7 +275,7 @@ def git(words):
         return "never", "pushes to main or preview"
     if any(short_for(w, "--tags", 4) or short_for(w, "--follow-tags", 4) for w in args) or (
             "tag" in refs) or any(
-            re.match(r"tags/|(?:cli-|chart-)?v(?:\d+(?:\.|$)|\$)|\$\{?\w*(?:tag|version)", r, re.I)
+            re.match(r"tags/|(?:cli-|chart-)?v(?:\d+(?:\.|$|-(?:alpha|beta|rc|pre))|\$)|\$\{?\w*(?:tag|version)", r, re.I)
             for r in to):
         return "owner", "pushing a release tag"
     return None
@@ -308,9 +309,11 @@ def gh(words):
     bare = without_values(words, PR_TEXTS)
     if names[:2] == ["pr", "review"] and any(re.match(r"--approve|-[a-z]*a", w) for w in bare):
         return "owner", "approving a pull request"
-    if names[:1] == ["pr"] and names[1:2] and names[1] in ("create", "new", "edit") and (
-            "main" in option(bare, "B", "--base")):
-        return "owner", "a pull request to main"
+    if names[:1] == ["pr"] and names[1:2] and names[1] in ("create", "new", "edit"):
+        # Without a base, gh takes the default branch, and that is main.
+        base = option(bare, "B", "--base") or (["main"] if names[1] != "edit" else [])
+        if "main" in base:
+            return "owner", "a pull request to main (use --base preview)"
     if names[:1] != ["api"]:
         verbs, what = GH.get(names[0] if names else "", ((), ""))
         return ("owner", what) if names[1:2] and names[1] in verbs else None
@@ -345,14 +348,16 @@ def curl(words):
 DOCKER_VALUES = ("-f", "--file", "-t", "--tag", "-p", "--project-name", "-H", "--host", "-c",
                  "--context", "--config", "--platform", "--build-arg", "--profile", "--env-file",
                  "--project-directory", "--ansi", "--progress", "--parallel", "-l", "--log-level",
-                 "--builder", "-o", "--output")
+                 "--builder", "-o", "--output", "--tlscacert", "--tlscert", "--tlskey",
+                 "--cache-to", "--cache-from")
 
 
 def docker(words):
     names = positionals(words, DOCKER_VALUES)
     group, verb = (*names, "", "")[:2]
     out = option(words, "o", "--output") if "build" in names[:2] or "bake" in names[:2] else []
-    if group == "push" or verb == "push" and group in ("compose", "image", "manifest", "plugin") or (
+    if group == "push" or verb == "push" and group in (
+            "compose", "image", "manifest", "plugin", "model") or (
             any(re.match(r"--push(?:=true)?$", w) for w in words)) or (
             any(re.search(r"push=true|type=registry", o) for o in out)):
         return "owner", "publishing an image"
@@ -384,8 +389,9 @@ def script(words):
         w, words = words[0], words[1:]
         if w in ("--cwd", "--prefix", "-C", "--filter", "-F", "-w", "--workspace", "workspace",
                  "-p", "--package", "--env-file", "--registry", "--access", "--tag", "--otp",
-                 "--userconfig"):
-            words = words[1:]
+                 "--userconfig", "--loglevel"):
+            # pnpm's -w takes no value.
+            words = words if w == "-w" and words[:1] == ["publish"] else words[1:]
         elif w.startswith("-") or w in ("run", "run-script", "x", "exec", "dlx", "npm", "bun",
                                         "pnpm", "yarn"):
             continue
@@ -429,7 +435,7 @@ def program(word):
 def touched(name, args):
     """Files that a command changes, of those whose arguments name them."""
     if name in ("cp", "install", "ln"):
-        to = option(args, "t", "--target-directory") or args[-1:]
+        to = option(args, "t", "--target-directory") or positionals(args)[-1:]
         return [t.rstrip("/") + end for t in to for end in ("", *("/" + basename(a) for a in args))]
     if name == "sed":
         return args if any(re.match(r"-[a-zA-Z]*i|--in-place", w) for w in args) else []

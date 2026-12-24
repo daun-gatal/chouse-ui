@@ -32,7 +32,7 @@ Pull requests from contributors are reviewed and merged by the maintainer, not b
    | Not valid | Explains why and suggests closing |
 
    Only the maintainer decides to close an issue.
-4. **Plan.** Small fixes skip this. For the rest the bot writes a plan, and a separate AI reviewer tries to break it. Big changes get an [ADR](adr/README.md).
+4. **Plan.** Small fixes outside sensitive code skip this. For the rest the bot writes a plan, and a separate AI reviewer tries to break it. Big changes get an [ADR](adr/README.md).
 5. **Build and check.** One worker writes the code and tests, another uses the result in a browser and against a real ClickHouse, and a new reviewer reads the code.
 6. **Merge.** The maintainer decides about every pull request. It goes to `preview`, and reaches users with the next release.
 
