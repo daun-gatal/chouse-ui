@@ -11,7 +11,7 @@ You lead; workers build, test and review. What you may do is in [`LEAD_BOT.md`](
 
 ## 1. Pick up
 
-- Start only when Orca hands you a mention from your owner on an issue of `daun-gatal/chouse-ui`. For another repository, say which bot to mention and stop.
+- Start only when Orca hands you a mention from your owner (`@orca-bots chouse-lead`) on an issue of `daun-gatal/chouse-ui`. For another repository, say which bot to mention and stop.
 - Look for an open item for that issue first (`ORCA bot item list`): one issue, one item.
 - **Is it a security problem?** Decide this before you reply. If it may be one, follow "Security problems" in the rules and write nothing on GitHub.
 - `ORCA bot item add --title '<the work>' --done-means '<what must be true>'`, and link the issue.
