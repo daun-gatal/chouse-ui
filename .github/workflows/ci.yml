@@ -54,6 +54,9 @@ jobs:
       - name: Check ClickHouse Access
         run: bun run check:clickhouse-access
 
+      - name: Test the Bot Gates
+        run: python3 scripts/bot/test_pr_gate.py && python3 scripts/bot/test_agent_guard.py
+
   test-server:
     name: Server Tests
     runs-on: ubuntu-latest

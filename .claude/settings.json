@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Monitor|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "g=\"$CLAUDE_PROJECT_DIR/scripts/bot/agent_guard.py\"; case \"$(git -C \"$CLAUDE_PROJECT_DIR\" remote get-url origin 2>/dev/null)\" in *[/:]daun-gatal/chouse-ui | *[/:]daun-gatal/chouse-ui.git) [ ! -f \"$g\" ] || python3 \"$g\" repo || exit 2 ;; esac",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -40,8 +40,11 @@ data/*
 # Local config files
 .config.yaml
 
-# Claude config
-.claude
+# Claude config, except the hook that keeps agents from releasing or merging
+.claude/*
+!.claude/settings.json
+
+__pycache__/
 
 # Go CLI build outputs (scripts/build-cli.sh dist is never committed).
 # NOTE: bare `chouse` must NOT be used here — it would also ignore the

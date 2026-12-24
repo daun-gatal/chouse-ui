@@ -6,6 +6,7 @@ Repository automation run from the repository root: release helpers for the app 
 
 ## Interface
 
+- [bot/](./bot/README.md) - merge gate, command guard and push hook for the maintainer's issue bot (ADR 0035).
 - Releases:
   - `[release.ts]` - app release: assembles `changelogs/unreleased/*.md` into `CHANGELOG.md`, bumps `version` in the root, `packages/server` and `docs/portfolio` `package.json` files, deletes the fragments. Bump type is the highest `major|minor|patch` among fragments, or an explicit version argument.
   - `[release-cli.ts]` - CLI release: `bun run scripts/release-cli.ts [overrideVersion] [--dry-run]`; bumps `cli/VERSION`, writes `CLI_RELEASE_NOTES.md`, deletes `changelogs/cli/unreleased/` fragments. `--dry-run` only prints the computed version.

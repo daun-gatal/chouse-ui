@@ -59,6 +59,7 @@ We use a lightweight [MADR](https://adr.github.io/madr/)-style template:
 | [0032](0032-codespaces-lab.md) | A Private Lab in the Visitor's Own GitHub Codespace | Accepted |
 | [0033](0033-every-statement-gets-a-clickhouse-identity.md) | Every Statement Gets a ClickHouse Identity: One Executor, an Optional Role Ceiling, and Personal Connections | Accepted (amended by 0034) |
 | [0034](0034-one-home-for-the-clickhouse-login.md) | One Home for a Connection's ClickHouse Login, and Any Kind at Creation | Accepted |
+| [0035](0035-orca-lead-bot.md) | One Orca Bot Leads Work on Issues | Accepted |
 
 ## Conventions
 

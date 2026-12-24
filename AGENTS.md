@@ -261,6 +261,7 @@ for install steps. The short version — full mapping in
 | Situation | Rule file to follow |
 |-----------|-------------------|
 | Planning a **big / multi-component** change before writing code | **[.rules/ADR.md](.rules/ADR.md)** — when an ADR is required, the draft → discuss → accept → implement flow, and conventions. See [Architecture Decision Records](#architecture-decision-records-adr). |
+| You are the **CHouse Lead** bot, or a worker it started | **[.rules/LEAD_BOT.md](.rules/LEAD_BOT.md)** — approval, what never happens, what the owner is asked first, public-repository safety. Lead's playbook: [`.agents/skills/chouse-lead`](.agents/skills/chouse-lead/SKILL.md). What people see: [docs/bot.md](docs/bot.md). Nobody else may use it. |
 | Running any EGM skill (`egm-brainstorm`, `egm-draft`, `egm-review`, `egm-resolve`, `egm-bootstrap`, `egm-drift-report`) | **[.rules/EGM.md](.rules/EGM.md)** — where working files go, drafts become ADRs, review context, contract upkeep. |
 | Writing or modifying any code | **[.rules/CODE_CHANGES.md](.rules/CODE_CHANGES.md)** — standards, patterns, pre-commit checklist; update the directory's `README.md` contract in the same change. |
 | Reviewing a PR or diff, or self-checking before marking a task done | **[.rules/CODE_REVIEWER.md](.rules/CODE_REVIEWER.md)** — review checklist, approval criteria, common issues |

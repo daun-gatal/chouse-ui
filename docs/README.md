@@ -2,7 +2,7 @@
 
 ## Overview
 
-Project documentation outside the app. It holds the website source (`portfolio/`, the landing page and the generated `/docs` site), the Architecture Decision Records in `adr/` (markdown only; see [`adr/README.md`](./adr/README.md)), and standalone guides: [`cli.md`](./cli.md), [`mcp.md`](./mcp.md), [`sso.md`](./sso.md).
+Project documentation outside the app. It holds the website source (`portfolio/`, the landing page and the generated `/docs` site), the Architecture Decision Records in `adr/` (markdown only; see [`adr/README.md`](./adr/README.md)), and standalone guides: [`cli.md`](./cli.md), [`mcp.md`](./mcp.md), [`sso.md`](./sso.md), and [`bot.md`](./bot.md) about the maintainer's issue bot.
 
 ## Subdirectories & Boundaries
 
