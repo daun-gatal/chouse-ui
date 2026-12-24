@@ -131,6 +131,11 @@ When reporting bugs or requesting features:
 - Provide clear descriptions
 - Include steps to reproduce (for bugs)
 - Specify your environment (OS, Node/Bun version, etc.)
+- Leave out passwords, host names and real data: issues are public
+
+The maintainer may hand an issue to an AI bot, which then replies as `orca-bots`.
+Only the maintainer can start it, so there is no need to mention it. What it does:
+[docs/bot.md](docs/bot.md).
 
 ## Questions?
 

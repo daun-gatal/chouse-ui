@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Refuses pushes to main and preview, and force-pushes. For the owner's clones:
+# GitHub lets their account skip the branch rules, because releases need that,
+# and agents use the same account. Fork users don't need it.
+# Install: scripts/bot/install-hook.sh
+set -euo pipefail
+none='^0+$'
+while read -r _ local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main | refs/heads/preview)
+      echo "Refused: ${remote_ref#refs/heads/} only changes through a pull request or a release." >&2
+      exit 1 ;;
+    refs/heads/*) ;;
+    *) continue ;;
+  esac
+  # New branches overwrite nothing; deleting one is allowed.
+  if [[ $local_sha =~ $none || $remote_sha =~ $none ]]; then continue; fi
+  if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+    echo "Refused: this would overwrite commits on ${remote_ref#refs/heads/}. Fetch and merge instead." >&2
+    exit 1
+  fi
+done

@@ -26,6 +26,8 @@ bun run typecheck
 (cd packages/server && bun run typecheck)
 bun run check:contracts
 bun run check:clickhouse-access
+python3 scripts/bot/test_pr_gate.py
+python3 scripts/bot/test_agent_guard.py
 
 gate 3 "Frontend tests"
 bunx vitest run
