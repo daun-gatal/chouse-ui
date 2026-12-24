@@ -1,6 +1,6 @@
 # CHouse Lead: the maintainer's issue bot
 
-CHouse Lead is an AI bot that runs on the maintainer's own computer, in [Orca](https://orca.dev). It takes an issue from "is this real?" to a pull request that is ready to merge. Its replies on GitHub come from `orca-bots`.
+CHouse Lead is an AI bot that runs on the maintainer's own computer, in [Orca](https://orca.dev). It takes an issue from "is this real?" to a pull request that is ready to merge. Its replies on an issue come from `orca-bots`. Its commits, pull requests and the note it leaves when it merges come from the maintainer's account.
 
 **Status: not switched on yet.** The rules and scripts are here first. After that it practises: it checks issues and writes plans, but builds nothing.
 
@@ -32,7 +32,7 @@ Pull requests from contributors are reviewed and merged by the maintainer, not b
    | Not valid | Explains why and suggests closing |
 
    Only the maintainer decides to close an issue.
-4. **Plan.** Small fixes skip this. For the rest the bot writes a plan, and a separate AI reviewer tries to break it. Big changes get an [ADR](adr/README.md).
+4. **Plan.** Small fixes outside sensitive code skip this. For the rest the bot writes a plan, and a separate AI reviewer tries to break it. Big changes get an [ADR](adr/README.md).
 5. **Build and check.** One worker writes the code and tests, another uses the result in a browser and against a real ClickHouse, and a new reviewer reads the code.
 6. **Merge.** The maintainer decides about every pull request. It goes to `preview`, and reaches users with the next release.
 
@@ -60,12 +60,12 @@ A mention means **"please look at this"**. It never approves a plan or a merge.
 
 | Protection | What it does |
 |---|---|
-| [`agent_guard.py`](../scripts/bot/agent_guard.py) | Reads the commands and GitHub tool calls a Claude agent is about to make. For **Lead** it refuses merges outside the gate, releases, publishing, approvals, secrets and settings. In **clones of this repository itself**, so for Lead's workers too, it asks a person before those, and refuses pushes to `main` or `preview` and force-pushes. In a fork it does nothing |
+| [`agent_guard.py`](../scripts/bot/agent_guard.py) | Reads the commands and GitHub tool calls a Claude agent is about to make. For **Lead** it refuses merges outside the gate, releases, publishing, approvals, secrets and settings. In **clones of this repository itself**, so for Lead's workers too, it asks a person before those, before pull requests to `main` and changes to `origin` or the push hook, and refuses pushes to `main` or `preview` and force-pushes. In a fork it does nothing |
 | [`pre-push`](../scripts/bot/pre-push) | Git refuses pushes to `main` and `preview`, and force-pushes, from that clone |
 | `pr_gate.py ask-first` | Finds what needs the maintainer's yes, and changes outside the plan |
 | `pr_gate.py merge` | The bot's only way to merge: into `preview`, never from a fork, the exact commit the maintainer saw, every check green. It can't check that the yes is real |
 | `pr_gate.py can-clean` | Before a worktree is removed, looks for unmerged commits, unsaved files, keys and exports, and stops on anything it doesn't recognise |
 
-Commands inside a variable or a script file aren't seen. Agents other than Claude don't read the guard, so the workers must be Claude.
+It also keeps **Lead** away from every MCP server except GitHub's, and asks before any agent in a clone uses a CHouse UI or ClickHouse one. Commands inside a variable or a script file aren't seen, and a branch older than the guard runs without it. Agents other than Claude don't read the guard, so the workers must be Claude.
 
 Why it is built this way: [ADR 0035](adr/0035-orca-lead-bot.md).

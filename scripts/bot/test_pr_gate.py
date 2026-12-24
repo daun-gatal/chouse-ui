@@ -71,12 +71,22 @@ class AskFirst(unittest.TestCase):
                      f"{SERVER}/services/ai/engine.ts", f"{SERVER}/mcp/safety.ts",
                      "packages/server/package.json", "bun.lock", "charts/chouse-ui/values.yaml",
                      ".github/workflows/x.yml", "scripts/bot/pr_gate.py", ".env.example",
+                     # found by the review
+                     *(f"{SERVER}/{f}" for f in (
+                         "index.ts", "services/alerting/store.ts", "services/dashboards/access.ts",
+                         "services/scheduledQueries/runner.ts", "services/observe/new.ts",
+                         "routes/live-queries.ts", "routes/dashboards.ts", "routes/notebooks.ts")),
+                     "cli/internal", "cli/internal/cli/auth.go", "src/api/client.ts",
+                     "src/helpers/createTableSql.ts", "src/helpers/sqlUtils.ts", "src/hooks/useQuery.ts",
+                     "src/features/explorer/components/AlterTable.tsx", "cli/internal/cli/query.go",
+                     "src/stores/rbac.ts", "src/features/rbac/components/RoleFormDialog.tsx",
                      # folders and patterns, as a plan may name them
                      "packages/*", "packages/**", f"{SERVER}/rbac", f"{SERVER}/mcp/",
                      f"./{SERVER}/rbac", str(gate.ROOT / SERVER / "rbac"),
                      "src/{api,lib}/*", "src/nothing/*", "../x", ".", ""):
             self.assertEqual(run(None, "ask-first", "--files", path)[0], 1, path)
-        for path in ("src/lib/log.ts", "docs/cli.md", f"{SERVER}/routes/metrics.ts"):
+        for path in ("src/lib/log.ts", "docs/cli.md", f"{SERVER}/utils/text.ts",
+                     f"{SERVER}/routes/metrics.test.ts"):
             self.assertEqual(run(None, "ask-first", "--files", path)[0], 0, path)
 
     def test_every_pattern_still_names_a_real_file(self):
@@ -147,7 +157,9 @@ class Ready(unittest.TestCase):
         text = "".join(f.read_text() for f in flows.glob("*.yml"))
         for name in gate.EXPECTED:
             if name not in gate.OTHER_APPS:
-                self.assertIn(f"    name: {name}\n", text, name)
+                # GitHub adds a matrix value in brackets, unless the name has it.
+                known = f"    name: {name}\n" in text or f"    name: {name.split(' (')[0]}" in text
+                self.assertTrue(known, name)
         for flow, ours in (("lab", gate.LAB), ("cli", gate.CLI), ("helm", gate.HELM)):
             block = re.search(r"    paths:\n((?:      .*\n)+)", (flows / f"{flow}.yml").read_text())[1]
             theirs = re.findall(r'^      - "?([^"\n]+)"?$', block, re.M)
@@ -209,16 +221,19 @@ class CanClean(unittest.TestCase):
 
     def test_build_output_can_go(self):
         for name in ("node_modules/a/key.pem", "docs/portfolio/node_modules/x", "dist/a.js",
-                     "packages/server/dist/x", "packages/server/data/rbac.db"):
+                     "packages/server/dist/index.js", "packages/server/data/rbac.db",
+                     "dist/assets/index-Ab12Cd34.css", "dist/assets/logo-Ab12Cd34.png"):
             (self.work / name).parent.mkdir(parents=True, exist_ok=True)
             (self.work / name).touch()
         code, out = self.clean()
         self.assertEqual(code, 0, out)
         self.assertIn(f"update-ref -d refs/heads/feat {self.head}", out)
+        self.assertIn("dev database", out)
 
     def test_anything_else_stops_it(self):
         self.git("config", "status.showUntrackedFiles", "no")
         for name in (".env", "note.txt", ".egm/design_draft.md", "run.log", "dist/export.csv",
+                     "dist/my-notes.md", "dist/screenshot-20261224.png", "docs/portfolio/dist/screenshot.png",
                      "packages/server/data/customer.db", "dist/server.key",
                      "dist/nested/.git/config", ".devcontainer/lab/.state/seed.json"):
             path = self.work / name

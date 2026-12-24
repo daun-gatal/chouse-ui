@@ -46,6 +46,8 @@ flowchart LR
 Rules that hold across the stages:
 
 - **Never skip a stop.** A "yes" in one stage is not approval for the next.
+  One exception: the CHouse Lead bot asks for the whole reviewed ADR at once instead
+  of per section ([LEAD_BOT.md](LEAD_BOT.md#levels)).
 - **One request, one PR.** Everything the user batched into one thread ships in
   one PR, ADR included, unless they ask otherwise.
 - **The ADR is the spec.** If reality disagrees with it during stages 4–5, the ADR

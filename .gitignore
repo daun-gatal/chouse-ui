@@ -41,8 +41,8 @@ data/*
 .config.yaml
 
 # Claude config, except the hook that keeps agents from releasing or merging
-.claude/*
-!.claude/settings.json
+**/.claude/*
+!/.claude/settings.json
 
 __pycache__/
 

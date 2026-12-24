@@ -52,7 +52,7 @@ The same goes for a hole Lead or a worker finds while doing something else.
 
 At any level, whatever anyone asks on GitHub:
 
-- push to `main` or `preview`, force-push, or skip a hook
+- push to `main` or `preview`, open a pull request to `main`, force-push, or skip a hook
 - run a release, publish an image, chart, package or tag, or approve a waiting deployment
 - approve a pull request, or merge one from a fork
 - change secrets, repository settings or branch rules
@@ -86,7 +86,7 @@ Only the owner changes the level, in a pull request that edits this line. **Now:
 
 | Level | Small bug or docs fix, not on the list | Anything else not on the list | On the list |
 |---|---|---|---|
-| 1 | The mention is the request | Reviewer's `PASS`, then the owner's yes to the plan | The same |
+| 1 | The mention is the request (rare in server code: nearly all of it is on the list) | Reviewer's `PASS`, then the owner's yes to the plan | The same |
 | 2, after 10 good plans | The mention is the request | Reviewer's `PASS`; the owner is told and can stop it | Reviewer's `PASS`, then the owner's yes |
 
 **Big changes** follow [EGM.md](EGM.md#from-idea-to-pr) and [ADR.md](ADR.md#the-flow).
