@@ -42,6 +42,12 @@ ASK_FIRST = {
         f"{SERVER}/rbac/*", f"{SERVER}/middleware/*", f"{SERVER}/mcp/*",
         f"{SERVER}/routes/oauth.ts", f"{SERVER}/routes/chat-identities.ts",
         "SECURITY.md", ".trivyignore", ".grype.yaml",
+        "src/api/client.ts", "src/api/oauth.ts", "src/api/rbac.ts", "src/stores/auth.ts",
+        "src/stores/rbac.ts", "src/hooks/useAuth.ts", "src/utils/sessionCleanup.ts",
+        "src/lib/permissionCategories.ts", "src/components/common/PermissionGuard.tsx",
+        "src/features/auth/*", "src/features/rbac/*", "src/pages/OAuthConnect.tsx",
+        "cli/internal/api/*", "cli/internal/config/*", "cli/internal/safety/*",
+        "cli/internal/cli/auth.go", "cli/internal/cli/identity.go",
     ],
     "ClickHouse logins and the SQL that CHouse UI runs": [
         f"{SERVER}/services/connection*", f"{SERVER}/services/chExecutor/*",
@@ -67,6 +73,10 @@ ASK_FIRST = {
         "scripts/*", "renovate.json", ".gitignore", ".devcontainer/*",
     ],
 }
+# Access checks, SQL and secrets turn up all over the server, so the rest of it
+# asks too, except what is plainly none of that.
+REST = "server code, which may check access, run SQL or hold secrets"
+HARMLESS = ["*.test.ts", "*/README.md", f"{SERVER}/utils/text.ts", f"{SERVER}/utils/parseUserAgent.ts"]
 FRAGMENT = re.compile(r"changelogs/(?:cli/)?unreleased/(?!README)[^/]+\.md$")
 
 # Checks that must exist, not only be green: one that hasn't started yet is
@@ -86,6 +96,9 @@ EXPECTED = {
         "GitGuardian Security Checks"), ["*"]),
     "Lab smoke test": LAB,
     "Go Vet & Test": CLI, "Package Snapshot": CLI,
+    "Installer Smoke (ubuntu-latest)": CLI, "Installer Smoke (macos-latest)": CLI,
+    "Install on kind (default)": HELM, "Install on kind (ha-postgres)": HELM,
+    "Install on kind (bundled-databases)": HELM,
     "Chart Version Bump Guard": HELM, "Lint, Unit Tests & Schema": HELM,
 }
 OTHER_APPS = {"GitGuardian Security Checks": "gitguardian"}
@@ -98,6 +111,10 @@ REBUILT = ["node_modules/", "*/node_modules/", "dist/", "docs/portfolio/dist/",
            "packages/server/dist/", "cli/dist/", "*.tsbuildinfo", "*__pycache__/",
            "packages/server/data/rbac.db", "packages/server/data/rbac.db-shm",
            "packages/server/data/rbac.db-wal"]
+# What builds write, besides copies of files that git has.
+BUILT = ["*.js", "*.css", "*.html", "*.map", "*.ttf", "*.woff", "*.woff2", "sitemap.xml",
+         "chouse-cli_*", "checksums.txt", "*[-.]????????.svg", "*[-.]????????.png",
+         ".docs-pages.json", "search-index.json"]
 # Never disposable, wherever it is, unless git has it.
 PRECIOUS = [".env*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",
             ".config.yaml", "*.sql", "*.csv", "*.parquet", ".git"]
@@ -130,9 +147,11 @@ def expand(planned, tracked):
 
 
 def ask_first(files):
-    out = []
-    for why, patterns in ASK_FIRST.items():
-        hit = sorted(f for f in files if matches(f, patterns))
+    out, named = [], set()
+    for why, patterns in [*ASK_FIRST.items(), (REST, [f"{SERVER}/*"])]:
+        hit = sorted(f for f in files if matches(f, patterns)
+                     and not (why == REST and (f in named or matches(f, HARMLESS))))
+        named |= set(hit)
         if hit:
             more = f" and {len(hit) - 5} more" if len(hit) > 5 else ""
             out.append(f"{why}: {', '.join(hit[:5])}{more}")
@@ -290,7 +309,17 @@ def worktree_problems(path, merged):
                  if matches(n.lower(), PRECIOUS) and here / n != path / ".git"]
         out += [f"never delete without looking: {f}" for f in found if f not in tracked]
         folders[:] = [n for n in folders if n not in ("node_modules", ".git")]
-    return out
+    return out + [f"no build makes this: {f}" for f in strays(path, tracked)]
+
+
+def strays(path, tracked):
+    """Files in build folders that no build makes, such as notes someone saved there."""
+    known = {Path(f).name for f in tracked}
+    for folder in ("dist", "packages/server/dist", "docs/portfolio/dist", "cli/dist"):
+        for here, _, names in os.walk(path / folder):
+            for name in sorted(names):
+                if name not in known and not matches(name, BUILT):
+                    yield str((Path(here) / name).relative_to(path))
 
 
 def report(problems, fine):
@@ -367,6 +396,8 @@ def cmd_can_clean(args):
         if f"branch refs/heads/{branch}" in lines and lines[0] != f"worktree {path}":
             elsewhere = lines[0].removeprefix("worktree ")
     fine = f"Nothing to lose in {path}"
+    if (path / "packages/server/data/rbac.db").exists():
+        fine += "\nNOTE its dev database goes too: the users and connections made while testing"
     if elsewhere:
         fine += f"\nKeep the branch: {branch} is checked out in {elsewhere}"
     elif tip:

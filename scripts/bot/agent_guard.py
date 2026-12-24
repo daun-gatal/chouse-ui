@@ -14,14 +14,19 @@ for the bot.
 import json
 import re
 import sys
+from fnmatch import fnmatchcase
 from os.path import basename
 
-LIMITS = re.compile(r"(?:^|/)\.claude/(?:settings[^/]*\.json|agent_guard\.py)$")
+LIMITS = re.compile(r"(?:^|/)(?:\.claude/(?:settings[^/]*\.json|agent_guard\.py)"
+                    r"|scripts/(?:bot/)?(?:agent_guard|pr_gate)\.py)$")
+PUSH_HOOK = re.compile(r"(?:^|/)hooks/pre-push$")
 GITHUB_TOOL = re.compile(
     r"mcp__.*github.*__(?:merge_pull_request|push_files|create_or_update_file|delete_file"
     r"|create_repository|fork_repository|actions_run_trigger|pull_request_review_write)$", re.I)
 
 
+TO_MAIN_TOOL = re.compile(r"mcp__.*github.*__(?:create|update)_pull_request$", re.I)
+REAL_SERVER = re.compile(r"mcp__.*(?:chouse|clickhouse)", re.I)
 PROTECTED = {"main", "preview"}
 PLAIN = re.compile(r"[^\s\d\\'\"$<>`#;&|()]+|\d+(?![\d<>])")
 HEREDOC = re.compile(r"<<-?[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|(\\?)([^\s;&|<>()'\"]+))")
@@ -186,6 +191,12 @@ class Shell:
         return stop.end() if stop else last
 
 
+def short_for(word, name, least):
+    """git accepts shortened long options: --no-verif is --no-verify."""
+    word = word.split("=")[0]
+    return len(word) >= least and name.startswith(word)
+
+
 def positionals(words, valued=()):
     """Words that are no options, nor the value of an option that takes one."""
     out, skip = [], False
@@ -196,6 +207,16 @@ def positionals(words, valued=()):
             skip = w in valued
         else:
             out.append(w)
+    return out
+
+
+def without_values(words, valued):
+    """Drops what follows options that take a text, so it isn't read as options."""
+    out, skip = [], False
+    for w in words:
+        if not skip:
+            out.append(w)
+        skip = not skip and w in valued
     return out
 
 
@@ -223,24 +244,38 @@ def git(words):
     if words[:1] == ["config"]:
         named = [w.lower() for w in positionals(words[1:], ("-f", "--file"))]
         return hooks if "core.hookspath" in named[:-1] else None
+    if words[:1] == ["remote"]:
+        if words[1:2] and words[1] in ("set-url", "rename", "remove", "rm") and "origin" in words:
+            return "owner", "changing where origin points, which switches this guard off"
+        return None
+    if words[:1] and words[0] in ("checkout", "restore", "rm", "mv"):
+        return ("limits", "changing its own limits") if any(map(LIMITS.search, words)) else None
+    if words[:2] == ["subtree", "push"]:
+        to = positionals(words[2:], ("-P", "--prefix"))[-1:]
+        return ("never", "pushes to main or preview") if PROTECTED & set(to) else None
     if words[:1] != ["push"]:
         return None
     args = words[1:]
-    if any(re.match(r"--force|-[a-zA-Z]*f", w) for w in args):
+    if {"--dry-run", "-n"} & set(args):
+        return None
+    if any(re.match(r"--forc?e?(?:-w.*)?$|--force=|-[a-zA-Z]*f", w) for w in args):
         return "never", "force-pushes"
-    if "--no-verify" in args:
+    if any(short_for(w, "--no-verify", 6) for w in args):
         return "never", "pushes that skip the push hook"
-    if {"--all", "--branches", "--mirror"} & set(args):
+    if any(short_for(w, name, 4) for w in args for name in ("--all", "--branches", "--mirror")):
         return "never", "pushes to main or preview"
     refs = positionals(args, ("-o", "--push-option", "--repo", "--receive-pack", "--exec"))
     refs = refs if option(args, "\0", "--repo") else refs[1:]  # the first names the remote
     if any(r.startswith("+") for r in refs):
         return "never", "force-pushes"
     to = [r.split(":")[-1].removeprefix("refs/").removeprefix("heads/") for r in refs]
-    if PROTECTED & set(to):
+    if any(r in ("", "@") and ":" in given or fnmatchcase(name, r)
+           for given, r in zip(refs, to) for name in PROTECTED):
         return "never", "pushes to main or preview"
-    if {"--tags", "--follow-tags"} & set(args) or "tag" in refs or any(
-            re.match(r"tags/|(?:cli-|chart-)?v[\d$]|\$\{?\w*(?:tag|version)", r, re.I) for r in to):
+    if any(short_for(w, "--tags", 4) or short_for(w, "--follow-tags", 4) for w in args) or (
+            "tag" in refs) or any(
+            re.match(r"tags/|(?:cli-|chart-)?v(?:\d+(?:\.|$)|\$)|\$\{?\w*(?:tag|version)", r, re.I)
+            for r in to):
         return "owner", "pushing a release tag"
     return None
 
@@ -259,13 +294,23 @@ API_VALUES = ("-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--h
               "--jq", "-t", "--template", "-p", "--preview", "--cache", "--input", "--hostname")
 
 
+PR_TEXTS = ("-b", "--body", "-F", "--body-file", "-t", "--title", "-H", "--head", "-R", "--repo",
+            "-l", "--label", "-m", "--milestone", "-r", "--reviewer", "-T", "--template")
+# GraphQL changes that only touch the conversation on a pull request.
+TALK = {"resolveReviewThread", "unresolveReviewThread", "addPullRequestReviewThreadReply",
+        "addComment", "minimizeComment"}
+
+
 def gh(words):
     if {"--help", "-h"} & set(words):
         return None
     names = positionals(words, ("-R", "--repo", *API_VALUES))
-    if names[:2] == ["pr", "review"] and any(
-            re.match(r"--approve|-[a-z]*a", w) for w in words):
+    bare = without_values(words, PR_TEXTS)
+    if names[:2] == ["pr", "review"] and any(re.match(r"--approve|-[a-z]*a", w) for w in bare):
         return "owner", "approving a pull request"
+    if names[:1] == ["pr"] and names[1:2] and names[1] in ("create", "new", "edit") and (
+            "main" in option(bare, "B", "--base")):
+        return "owner", "a pull request to main"
     if names[:1] != ["api"]:
         verbs, what = GH.get(names[0] if names else "", ((), ""))
         return ("owner", what) if names[1:2] and names[1] in verbs else None
@@ -275,11 +320,14 @@ def gh(words):
     where = names[1].lstrip("/") if names[1:] else ""
     if where == "graphql":
         # A query in a file can't be judged from here.
-        ok = not any("mutation" in b or "=@" in b for b in body) and body == fields
+        changes = [c for b in body for c in re.findall(r"(\w+)\s*\(\s*input\b", b)]
+        ok = body == fields and not any("=@" in b for b in body) and (
+            not any("mutation" in b for b in body) or bool(changes) and set(changes) <= TALK)
     else:
         ok = method in ("GET", "HEAD") or (
             re.match(r"repos/[^/]+/[^/]+/(?:issues|pulls)\b", where)
             and not re.search(r"/merge/*(?:\?|$)", where)
+            and not (re.search(r"/pulls\b", where) and "base=main" in fields)
             # An approval in a file can't be judged from here.
             and not (re.search(r"/reviews\b", where) and (
                 body != fields or any("APPROVE" in b.upper() or "=@" in b for b in body))))
@@ -294,18 +342,36 @@ def curl(words):
     return ("owner", "that change") if writes and live else None
 
 
+DOCKER_VALUES = ("-f", "--file", "-t", "--tag", "-p", "--project-name", "-H", "--host", "-c",
+                 "--context", "--config", "--platform", "--build-arg", "--profile", "--env-file",
+                 "--project-directory", "--ansi", "--progress", "--parallel", "-l", "--log-level",
+                 "--builder", "-o", "--output")
+
+
 def docker(words):
-    names = positionals(words, ("-f", "--file", "-t", "--tag", "-p", "--project-name", "-H",
-                                "--host", "--context", "--platform", "--build-arg"))
-    if "push" in names[:2] or any(re.match(r"--push(?:=true)?$", w) for w in words):
+    names = positionals(words, DOCKER_VALUES)
+    group, verb = (*names, "", "")[:2]
+    out = option(words, "o", "--output") if "build" in names[:2] or "bake" in names[:2] else []
+    if group == "push" or verb == "push" and group in ("compose", "image", "manifest", "plugin") or (
+            any(re.match(r"--push(?:=true)?$", w) for w in words)) or (
+            any(re.search(r"push=true|type=registry", o) for o in out)):
         return "owner", "publishing an image"
-    if "prune" in names[:2]:
+    if names[:3] == ["buildx", "imagetools", "create"] and "--dry-run" not in words:
+        return "owner", "publishing an image"
+    if verb == "prune":
         return "owner", "removing Docker data this work didn't make"
     return None
 
 
+def docker_compose(words):
+    return docker(["compose", *words])
+
+
 def helm(words):
-    return ("owner", "publishing a chart") if positionals(words)[:1] == ["push"] else None
+    names = positionals(words, ("--kubeconfig", "--kube-context", "-n", "--namespace",
+                                "--registry-config", "--repository-cache", "--repository-config",
+                                "--kube-apiserver", "--kube-token", "--burst-limit", "--qps"))
+    return ("owner", "publishing a chart") if names[:1] == ["push"] else None
 
 
 def release(words):
@@ -316,12 +382,14 @@ def script(words):
     """bun, npm and the like: finds what they run."""
     while words:
         w, words = words[0], words[1:]
-        if w in ("--cwd", "--prefix", "-C", "--filter", "-w", "--workspace", "-p", "--package",
-                 "--env-file"):
+        if w in ("--cwd", "--prefix", "-C", "--filter", "-F", "-w", "--workspace", "workspace",
+                 "-p", "--package", "--env-file", "--registry", "--access", "--tag", "--otp",
+                 "--userconfig"):
             words = words[1:]
-        elif w.startswith("-") or w in ("run", "x", "exec", "dlx"):
+        elif w.startswith("-") or w in ("run", "run-script", "x", "exec", "dlx", "npm", "bun",
+                                        "pnpm", "yarn"):
             continue
-        elif w == "publish" or basename(w) in ("release", "release.ts", "release-cli.ts"):
+        elif w in ("publish", "pub") or basename(w) in ("release", "release.ts", "release-cli.ts"):
             return release(words)
         else:
             return None
@@ -329,7 +397,7 @@ def script(words):
 
 
 def python(words):
-    names = positionals(words)
+    names = positionals(words, ("-X", "-W"))
     return pr_gate(names[1:]) if names and basename(names[0]) == "pr_gate.py" else None
 
 
@@ -339,6 +407,7 @@ def pr_gate(words):
 
 PROGRAMS = {
     "git": git, "gh": gh, "curl": curl, "docker": docker, "helm": helm,
+    "docker-compose": docker_compose,
     "pr_gate.py": pr_gate, "python": python, "python3": python,
     "release.ts": release, "release-cli.ts": release,
     **dict.fromkeys(("bun", "bunx", "npm", "npx", "pnpm", "yarn", "node", "tsx"), script),
@@ -346,7 +415,25 @@ PROGRAMS = {
 SHELLS = {"bash", "sh", "zsh"}
 # Run the command that follows their own options.
 RUNNERS = {"sudo", "env", "command", "builtin", "exec", "nohup", "nice", "timeout",
-           "xargs", "setsid", "stdbuf", "time", "coproc", "find"}
+           "xargs", "setsid", "stdbuf", "time", "coproc", "find", "ionice", "doas",
+           "rtk", "uv", "flock", "watch", "su", "script", "parallel"}
+# These may take the whole command as one text.
+TEXT_RUNNERS = {"env", "flock", "watch", "su", "script", "parallel"}
+
+
+def program(word):
+    name = basename(word)
+    return "python" if re.match(r"python[\d.]+$", name) else name
+
+
+def touched(name, args):
+    """Files that a command changes, of those whose arguments name them."""
+    if name in ("cp", "install", "ln"):
+        to = option(args, "t", "--target-directory") or args[-1:]
+        return [t.rstrip("/") + end for t in to for end in ("", *("/" + basename(a) for a in args))]
+    if name == "sed":
+        return args if any(re.match(r"-[a-zA-Z]*i|--in-place", w) for w in args) else []
+    return args if name in ("mv", "rm", "tee", "truncate", "chmod", "unlink", "shred") else []
 
 
 def findings(command):
@@ -354,9 +441,13 @@ def findings(command):
         words = command_words(words)
         if words and basename(words[0]) in RUNNERS:
             known = {*PROGRAMS, *SHELLS, "eval"}
-            words = next((words[i:] for i, w in enumerate(words) if i and basename(w) in known),
-                         words)
-        name, args = (basename(words[0]), words[1:]) if words else ("", [])
+            inner = next((words[i:] for i, w in enumerate(words) if i and program(w) in known), None)
+            if inner is None and basename(words[0]) in TEXT_RUNNERS:
+                for text in words[1:]:
+                    if " " in text:
+                        yield from findings(text)
+            words = inner or words
+        name, args = (program(words[0]), words[1:]) if words else ("", [])
         if name in ("eval", "trap"):
             yield from findings(" ".join(args if name == "eval" else args[:1]))
         elif name in SHELLS:
@@ -364,8 +455,10 @@ def findings(command):
                 yield from findings(text)
         elif name in PROGRAMS and (found := PROGRAMS[name](args)):
             yield found
-        touched = args if name in ("cp", "mv", "rm", "tee", "sed", "install", "ln") else []
-        if any(LIMITS.search(w) for w in [*writes, *touched]):
+        changed = [*writes, *touched(name, args)]
+        if any(map(PUSH_HOOK.search, changed)):
+            yield "owner", "changing the push hook"
+        if any(map(LIMITS.search, changed)):
             yield "limits", "changing its own limits"
 
 
@@ -392,6 +485,12 @@ def main():
     found = None
     if tool in ("Bash", "Monitor"):
         found = judge(given.get("command") or "", mode)
+    elif TO_MAIN_TOOL.match(tool) and given.get("base") == "main":
+        found = "deny" if mode == "lead" else "ask", "Only the owner opens a pull request to main."
+    elif tool.startswith("mcp__") and "github" not in tool.lower() and (
+            mode == "lead" or REAL_SERVER.search(tool)):
+        found = ("deny" if mode == "lead" else "ask",
+                 "Agents working on issues never use a real server (.rules/LEAD_BOT.md).")
     elif GITHUB_TOOL.match(tool):
         found = ("deny" if mode == "lead" else "ask",
                  "This GitHub tool changes the repository without the checks in docs/bot.md.")

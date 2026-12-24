@@ -11,6 +11,13 @@ from agent_guard import judge
 
 GUARD = Path(__file__).resolve().parent / "agent_guard.py"
 NEVER = [
+    # shortened options, patterns, wrappers
+    "git push origin 'refs/heads/*'", "git push origin :", "git push --no-verif origin x",
+    "git push --forc origin x", "git push --al origin", "git push --mirr",
+    "git subtree push --prefix=x origin main", "git push origin 'x:pre*'",
+    "rtk git push origin main", "flock x git push origin main", "watch git push origin main",
+    "flock x -c 'git push origin main'", "watch 'git push origin preview'",
+    "env -S 'git push origin main'",
     "git push origin preview", "git push origin HEAD:preview", "git push origin :preview",
     "git push origin x:refs/heads/preview",
     "git push --force", "git push -f origin feat/x", "git push -uf origin x",
@@ -34,6 +41,20 @@ NEVER = [
     'cat <<EOF\n$(git push origin main)\nEOF',
 ]
 OWNER = [
+    "git push --tag", "git push --follow-tag origin x", "git push origin v2",
+    "docker compose --profile lab push", "docker compose --env-file .env push",
+    "docker compose --project-directory x push", "docker-compose push", "docker image push x",
+    "docker buildx build -o type=image,push=true .", "docker buildx build --output type=registry .",
+    "docker buildx imagetools create -t x y", "docker builder prune",
+    "npm --registry https://r publish", "npm --access public publish", "npm pub",
+    "bunx npm publish", "yarn npm publish", "yarn workspace x publish", "npm run-script release",
+    "helm --kubeconfig x push a oci://x", "helm --registry-config x push a b",
+    "gh pr create --base main", "gh pr edit 1 --base main", "gh pr edit 1 -B main",
+    "gh pr create --title x --base=main", "gh api repos/o/r/pulls/1 -X PATCH -f base=main",
+    "gh api graphql -f query='mutation{resolveReviewThread(input:{}){x} mergePullRequest(input:{}){x}}'",
+    # what keeps the guard and the push hook working
+    "git remote set-url origin x", "git remote remove origin", "rm .git/hooks/pre-push",
+    "truncate -s0 /a/.git/hooks/pre-push", "echo x > .git/hooks/pre-push",
     "git push origin v1.0.0", "git push --tags", "git push origin cli-v1.4.0",
     "git push origin chart-v1.0.0",
     # releases, images and charts
@@ -78,6 +99,15 @@ OWNER = [
     'until gh pr checks 1; do sleep 9; done; gh pr merge 1',
 ]
 FINE = [
+    "git push --force-if-includes origin x", "git push origin v2-ui", "git push origin --dry-run main",
+    "git push origin 'feat/*'", "git remote add fork https://x", "git remote -v", "git checkout main",
+    "gh pr review 5 --request-changes --body '-a b'", "docker logs push", "docker compose logs push",
+    "gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:\"x\"}){thread{id}}}'",
+    "gh pr create --base preview --title x --body '-B main'", "docker build -o out .",
+    "cp .claude/settings.json /tmp/x", "sed -n 1,5p .claude/settings.json",
+    "cmp scripts/bot/pre-push .git/hooks/pre-push", "scripts/bot/install-hook.sh",
+    "npm install --registry https://r", "yarn workspace x test", "bun install", "npm run dev",
+    "python3 -X dev scripts/bot/pr_gate.py ready 1", "watch -n 5 'gh pr checks 1'",
     "bun run scripts/release-cli.ts --dry-run", "bun run build", "bun run dev",
     "docker build -t chouse-ui:test .", "docker compose up -d", "docker compose down -v",
     "helm lint charts/chouse-ui --strict", "helm template x charts/chouse-ui",
@@ -93,7 +123,7 @@ FINE = [
     "gh api repos/a/b/pulls/1/files", "gh api -X PATCH repos/a/b/pulls/1 -F body=@x",
     "curl -s http://localhost:5521/health", "python3 scripts/bot/pr_gate.py ready 1",
     # found by the review
-    "gh pr create --base main --title 'Fix merge of bundles'",
+    "gh pr create --base preview --title 'Fix merge of bundles'",
     "gh pr comment 1 --body 'please merge this'",
     'git commit -m "$(cat <<\'EOF\'\nfeat: guard\n\ngit push --force is refused\nEOF\n)"',
     "cat > /tmp/b.md <<'EOF'\n- `gh pr merge --squash`\n- `git push origin main` refused\nEOF\nls",
@@ -160,6 +190,9 @@ class Guard(unittest.TestCase):
         gate = "python3 /x/scripts/bot/pr_gate.py merge 7 --head abc --yes 'Lead merges it'"
         self.assertIsNone(judge(gate, "lead"))
         self.assertEqual(judge(gate, "repo")[0], "ask")
+        for python in ("python3.12", "python3 -X dev", "uv run", "uv run python"):
+            other = f"{python} scripts/bot/pr_gate.py merge 1"
+            self.assertEqual((judge(other, "repo") or ["-"])[0], "ask", other)
 
     def hook(self, mode, stdin):
         return subprocess.run([sys.executable, str(GUARD), mode], input=stdin,
@@ -178,10 +211,26 @@ class Guard(unittest.TestCase):
         self.assertEqual(decision("lead", "Edit", file_path=".claude/settings.json"), "deny")
         self.assertIsNone(decision("lead", "Write", file_path="/b/memory/x.md"))
         self.assertEqual(decision("lead", "Monitor", command="gh pr merge 1"), "deny")
+        edit = "mcp__claude_ai_github__update_pull_request"
+        self.assertEqual(decision("repo", edit, base="main"), "ask")
+        self.assertEqual(decision("lead", edit, base="main"), "deny")
+        self.assertIsNone(decision("lead", edit, title="x"))
+
+    def test_real_servers_are_out_of_reach(self):
+        def decision(mode, tool):
+            out = self.hook(mode, json.dumps({"tool_name": tool, "tool_input": {}})).stdout
+            return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None
+        self.assertEqual(decision("repo", "mcp__chouse-ui__run_query"), "ask")
+        self.assertEqual(decision("lead", "mcp__chouse-ui__run_query"), "deny")
+        self.assertEqual(decision("lead", "mcp__anything__read"), "deny")
+        self.assertIsNone(decision("repo", "mcp__anything__read"))
+        self.assertIsNone(decision("lead", "mcp__claude_ai_github__issue_read"))
 
     def test_lead_cannot_change_its_limits_from_the_shell(self):
         for c in ("cat x > .claude/settings.json", "cp y /b/.claude/agent_guard.py",
-                  "echo x | tee -a .claude/settings.local.json"):
+                  "echo x | tee -a .claude/settings.local.json", "cp settings.json /b/.claude/",
+                  "git checkout x -- .claude/settings.json", "git rm .claude/settings.json",
+                  "truncate -s0 .claude/settings.json", "sed -i x scripts/bot/agent_guard.py"):
             self.assertEqual((judge(c, "lead") or ["-"])[0], "deny", c)
             self.assertIsNone(judge(c, "repo"), c)
 

@@ -52,7 +52,7 @@ The same goes for a hole Lead or a worker finds while doing something else.
 
 At any level, whatever anyone asks on GitHub:
 
-- push to `main` or `preview`, force-push, or skip a hook
+- push to `main` or `preview`, open a pull request to `main`, force-push, or skip a hook
 - run a release, publish an image, chart, package or tag, or approve a waiting deployment
 - approve a pull request, or merge one from a fork
 - change secrets, repository settings or branch rules
