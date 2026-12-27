@@ -15,6 +15,7 @@ import { AiDiagnoseButton } from "@/components/monitoring/AiDiagnoseButton";
 import { SkeletonRows } from "@/components/common/Skeletons";
 import { diagnoseTableParts } from "@/api/query";
 import { usePartLog } from "@/hooks/useMonitoringTimeline";
+import { useGuidedView } from "@/hooks/useGuidedView";
 import { ProjectionsView, SkipIndexesView } from "@/components/monitoring/MergeTreeObjects";
 import { cn } from "@/lib/utils";
 
@@ -82,17 +83,11 @@ export default function PartsPage({
   autoRefresh = false,
   onRefreshChange,
 }: PartsPageProps) {
-  const [selectedView, setView] = useState<PartsView>("log");
-  const guidedView = isPartsView(onboardingView) ? onboardingView : undefined;
-  const view = guidedView ?? selectedView;
+  const [view, setView] = useGuidedView<PartsView>(isPartsView(onboardingView) ? onboardingView : undefined, "log");
   const [searchTerm, setSearchTerm] = useState("");
   const [eventType, setEventType] = useState<string>("all");
   const [pageSize, setPageSize] = useState(100);
   const [currentPage, setCurrentPage] = useState(0);
-
-  useEffect(() => {
-    if (guidedView) setView(guidedView);
-  }, [guidedView]);
 
   const { data, isLoading, isFetching, error, refetch } = usePartLog(PART_LOG_FETCH_LIMIT, 6, {
     enabled: view === "log",

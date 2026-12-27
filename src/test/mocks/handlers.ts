@@ -170,6 +170,8 @@ export const handlers = [
     return HttpResponse.json({ success: true, data });
   }),
 
+  // Thresholds are the ClickHouse defaults: inserts are delayed from 1,000
+  // parts in a partition and rejected from 3,000.
   http.get(`${API_BASE}/metrics/parts-pressure`, () => {
     return HttpResponse.json({
       success: true,
@@ -177,16 +179,21 @@ export const handlers = [
         {
           database: 'default',
           table: 'events',
-          active_parts: 250,
-          max_parts_in_partition: 240,
+          active_parts: 2500,
+          max_parts_in_partition: 2400,
           rows: 1_000_000,
           bytes: 5_000_000,
           merges_running: 1,
           insert_parts_per_min: 12,
-          merge_parts_per_min: 4,
-          parts_threshold: 300,
+          merge_parts_per_min: 5,
+          merges_per_min: 1,
+          parts_threshold: 3000,
+          parts_to_delay_insert: 1000,
+          max_avg_part_size_for_too_many_parts: 1_073_741_824,
+          avg_part_bytes: 2083,
+          state: 'delaying',
           net_parts_per_min: 8,
-          eta_minutes: 7.5,
+          eta_minutes: 75,
         },
         {
           database: 'default',
@@ -197,12 +204,47 @@ export const handlers = [
           bytes: 200,
           merges_running: 0,
           insert_parts_per_min: 1,
-          merge_parts_per_min: 3,
-          parts_threshold: 300,
+          merge_parts_per_min: 4,
+          merges_per_min: 1,
+          parts_threshold: 3000,
+          parts_to_delay_insert: 1000,
+          max_avg_part_size_for_too_many_parts: 1_073_741_824,
+          avg_part_bytes: 20,
+          state: 'ok',
           net_parts_per_min: -2,
           eta_minutes: -1,
         },
       ],
+    });
+  }),
+
+  http.get(`${API_BASE}/metrics/parts-pressure/insert-sizes`, () => {
+    return HttpResponse.json({
+      success: true,
+      data: {
+        available: true,
+        reason: null,
+        hours: 24,
+        inserts: 120,
+        small: 100,
+        medium: 15,
+        large: 5,
+        median_rows: 40,
+        truncated: false,
+      },
+    });
+  }),
+
+  // A single node: views that name the node they read render nothing.
+  http.get(`${API_BASE}/metrics/node`, () => {
+    return HttpResponse.json({ success: true, data: { host: 'localhost', nodes: 1, cluster: null } });
+  }),
+
+  // Fleet: nothing needs attention by default.
+  http.get(`${API_BASE}/fleet/briefing`, () => {
+    return HttpResponse.json({
+      success: true,
+      data: { generatedAt: 0, general: [], connections: [], ai: { changedToday: 0, undoable: 0 }, unavailable: [] },
     });
   }),
 

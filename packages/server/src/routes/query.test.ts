@@ -8,6 +8,8 @@ const mockGetIntellisenseData = mock();
 const mockClose = mock();
 const mockPing = mock();
 const mockGetVersion = mock();
+const mockStreamQueryRows = mock();
+const mockExecuteSystemQuery = mock();
 
 class MockClickHouseService {
     executeQuery = mockExecuteQuery;
@@ -17,6 +19,10 @@ class MockClickHouseService {
     close = mockClose;
     ping = mockPing;
     getVersion = mockGetVersion;
+    identityMode = "shared";
+    // Typed text arrives as a checked statement; the export assertions read its text.
+    streamQueryRows = (statement: { sql: string }, ...rest: unknown[]) => mockStreamQueryRows(statement.sql, ...rest);
+    executeSystemQuery = mockExecuteSystemQuery;
 }
 
 mock.module("../services/clickhouse", () => ({
@@ -76,6 +82,7 @@ mock.module("../middleware/dataAccess", () => ({
 
 import queryRoutes from "./query";
 import { errorHandler } from "../middleware/error";
+import { exportSlots } from "./exportSlots";
 
 describe("Query Routes", () => {
     let app: Hono;
@@ -91,6 +98,9 @@ describe("Query Routes", () => {
         mockPing.mockClear();
         mockCreateAuditLog.mockClear();
         mockValidateQueryAccess.mockClear();
+        mockStreamQueryRows.mockReset();
+        mockExecuteSystemQuery.mockReset();
+        mockExecuteSystemQuery.mockResolvedValue({ data: [] });
 
         mockPing.mockResolvedValue(true);
         mockClose.mockResolvedValue(undefined);
@@ -242,6 +252,189 @@ describe("Query Routes", () => {
             expect(res.status).toBe(403);
             const body = await res.json();
             expect(body.error.message).toBe("Denied");
+        });
+    });
+
+    describe("POST /query/export", () => {
+        const post = (body: unknown, path = "/query/export") => app.request(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Authorization": "Bearer token" },
+            body: JSON.stringify(body),
+        });
+        const allowSelect = () => mockValidateQueryAccess.mockImplementation(async (input: { sql: string }) => ({
+            allowed: true,
+            statementType: "select",
+            statement: checkedForTests({ sql: input.sql, accountId: "user1" }),
+        }));
+        const rowsOf = (count: number) => async function* (): AsyncGenerator<string> {
+            yield JSON.stringify({ t: "m", names: ["id"], types: ["UInt64"], qid: "chouse:p:user1:real" });
+            for (let i = 0; i < count; i++) yield JSON.stringify([i]);
+            yield JSON.stringify({ t: "e", rows: count });
+        };
+        const framesOf = async (res: Response) => (await res.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+
+        it("streams the checked statement as a file and writes the audit entry", async () => {
+            allowSelect();
+            mockStreamQueryRows.mockImplementation(rowsOf(2));
+
+            const res = await post({ query: "SELECT id FROM t1", format: "csv" });
+
+            expect(res.status).toBe(200);
+            expect(res.headers.get("X-Export-Content-Type")).toBe("text/csv");
+            const frames = await framesOf(res);
+            expect(frames.filter((f) => f.t === "d").map((f) => f.s).join("")).toBe('"id"\r\n"0"\r\n"1"\r\n');
+            expect(frames[frames.length - 1]).toMatchObject({ t: "e", rows: 2, truncated: null, maxRows: 1_000_000, maxBytes: 500 * 1024 * 1024 });
+
+            // The text that was checked is the text that ran, with one row past the cap asked for.
+            expect(mockValidateQueryAccess.mock.calls[0][0]).toMatchObject({ sql: "SELECT id FROM t1", userId: "user1", connectionId: "conn1" });
+            const [ranSql, nonce, maxRows] = mockStreamQueryRows.mock.calls[0];
+            expect(ranSql).toBe("SELECT id FROM t1");
+            expect(typeof nonce).toBe("string");
+            expect(maxRows).toBe(1_000_001);
+            expect(mockCreateAuditLog).toHaveBeenCalled();
+            expect(mockExecuteSystemQuery).not.toHaveBeenCalled();
+        });
+
+        it("refuses exactly as /execute does when the access check denies", async () => {
+            const denial = { allowed: false, code: "TABLE_DENIED", reason: "Access denied to secret.t (requires read permission)", status: 403 };
+            mockValidateQueryAccess.mockResolvedValue(denial);
+
+            const exported = await post({ query: "SELECT * FROM secret.t" });
+            const executed = await post({ query: "SELECT * FROM secret.t" }, "/query/execute");
+
+            expect(exported.status).toBe(403);
+            expect(exported.status).toBe(executed.status);
+            expect(await exported.json()).toEqual(await executed.json());
+            expect(mockStreamQueryRows).not.toHaveBeenCalled();
+        });
+
+        it("refuses a caller without the SELECT permission", async () => {
+            mockValidateQueryAccess.mockResolvedValue({ allowed: false, code: "PERMISSION_DENIED", reason: "Permission 'table:select' required for this select statement", status: 403, statementType: "select" });
+
+            const res = await post({ query: "SELECT 1" });
+
+            expect(res.status).toBe(403);
+            expect((await res.json()).error).toEqual({ code: "PERMISSION_DENIED", message: "Permission 'table:select' required for this select statement" });
+            expect(mockStreamQueryRows).not.toHaveBeenCalled();
+        });
+
+        it("passes on the status of a statement that could not be checked", async () => {
+            mockValidateQueryAccess.mockResolvedValue({ allowed: false, code: "CHECK_UNAVAILABLE", reason: "ClickHouse didn't answer", status: 503 });
+            expect((await post({ query: "SELECT 1" })).status).toBe(503);
+        });
+
+        it.each(["insert", "alter", "drop", "show", "describe", "explain", undefined])("refuses a statement ClickHouse parsed as %p", async (statementType) => {
+            mockValidateQueryAccess.mockImplementation(async (input: { sql: string }) => ({
+                allowed: true,
+                statementType,
+                statement: checkedForTests({ sql: input.sql, accountId: "user1" }),
+            }));
+
+            // The text starts like a SELECT: the kind must come from the parse, not from the text.
+            const res = await post({ query: "SELECT 1" });
+
+            expect(res.status).toBe(400);
+            expect((await res.json()).error.message).toContain("Only a SELECT can be downloaded");
+            expect(mockStreamQueryRows).not.toHaveBeenCalled();
+        });
+
+        it("rejects an unknown format and unknown fields", async () => {
+            allowSelect();
+            expect((await post({ query: "SELECT 1", format: "xlsx" })).status).toBe(400);
+            expect((await post({ query: "SELECT 1", maxRows: 5_000_000 })).status).toBe(400);
+            expect(mockStreamQueryRows).not.toHaveBeenCalled();
+        });
+
+        it("requires a signed-in user", async () => {
+            const res = await app.request("/query/export", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ query: "SELECT 1" }),
+            });
+            expect(res.status).toBe(401);
+            expect(mockValidateQueryAccess).not.toHaveBeenCalled();
+        });
+
+        it("reports a query error mid-stream in the body", async () => {
+            allowSelect();
+            mockStreamQueryRows.mockImplementation(async function* (): AsyncGenerator<string> {
+                yield JSON.stringify({ t: "m", names: ["id"], types: ["UInt64"], qid: "chouse:p:user1:real" });
+                yield JSON.stringify([1]);
+                yield JSON.stringify({ t: "err", message: "Code: 241. Memory limit exceeded" });
+                throw new Error("driver");
+            });
+
+            const frames = await framesOf(await post({ query: "SELECT id FROM t1", format: "jsonl" }));
+
+            expect(frames[0]).toEqual({ t: "d", s: '{"id":1}\n', rows: 1 });
+            expect(frames[1]).toMatchObject({ t: "err", message: "Code: 241. Memory limit exceeded", rows: 1 });
+        });
+
+        it("kills its own query, by the id ClickHouse ran it under, when the client stops reading", async () => {
+            allowSelect();
+            mockStreamQueryRows.mockImplementation(rowsOf(200_000));
+
+            const res = await post({ query: "SELECT id FROM big" });
+            const reader = res.body!.getReader();
+            await reader.read();
+            await reader.cancel();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+
+            expect(mockExecuteSystemQuery).toHaveBeenCalledTimes(1);
+            expect(mockExecuteSystemQuery.mock.calls[0][0]).toBe("KILL QUERY WHERE query_id = 'chouse:p:user1:real'");
+        });
+
+        it("runs two downloads an account at once, refuses a third with 429, and takes it once one ends", async () => {
+            allowSelect();
+            mockStreamQueryRows.mockImplementation(rowsOf(200_000));
+            expect(exportSlots.running("user1")).toBe(0);
+
+            const first = await post({ query: "SELECT id FROM big" });
+            const second = await post({ query: "SELECT id FROM big" });
+            expect(first.status).toBe(200);
+            expect(second.status).toBe(200);
+            expect(exportSlots.running("user1")).toBe(2);
+
+            const third = await post({ query: "SELECT id FROM big" });
+            expect(third.status).toBe(429);
+            const refusal = await third.json();
+            expect(refusal.error.code).toBe("TOO_MANY_EXPORTS");
+            expect(refusal.error.message).toContain("You already have 2 whole-result downloads running");
+            // The refused one ran nothing and holds nothing.
+            expect(mockStreamQueryRows).toHaveBeenCalledTimes(2);
+            expect(exportSlots.running("user1")).toBe(2);
+
+            await first.body!.cancel();
+            expect(exportSlots.running("user1")).toBe(1);
+            const fourth = await post({ query: "SELECT id FROM t1" });
+            expect(fourth.status).toBe(200);
+
+            await second.body!.cancel();
+            await fourth.body!.cancel();
+            expect(exportSlots.running("user1")).toBe(0);
+        });
+
+        it("gives the slot back when the download finishes, hits an error, or is refused before it starts", async () => {
+            allowSelect();
+            mockStreamQueryRows.mockImplementation(rowsOf(3));
+            await framesOf(await post({ query: "SELECT id FROM t1" }));
+            expect(exportSlots.running()).toBe(0);
+
+            mockStreamQueryRows.mockImplementation(async function* (): AsyncGenerator<string> {
+                yield JSON.stringify({ t: "err", message: "Code: 241. Memory limit exceeded" });
+                throw new Error("driver");
+            });
+            const failed = await framesOf(await post({ query: "SELECT id FROM t1" }));
+            expect(failed[failed.length - 1].t).toBe("err");
+            expect(exportSlots.running()).toBe(0);
+
+            // Refused by the access check, by the statement kind and by validation: none takes a slot.
+            mockValidateQueryAccess.mockResolvedValue({ allowed: false, code: "TABLE_DENIED", reason: "no", status: 403 });
+            expect((await post({ query: "SELECT * FROM secret.t" })).status).toBe(403);
+            mockValidateQueryAccess.mockImplementation(async (input: { sql: string }) => ({ allowed: true, statementType: "insert", statement: checkedForTests({ sql: input.sql, accountId: "user1" }) }));
+            expect((await post({ query: "INSERT INTO t VALUES (1)" })).status).toBe(400);
+            expect((await post({ query: "SELECT 1", format: "xlsx" })).status).toBe(400);
+            expect(exportSlots.running()).toBe(0);
         });
     });
 });

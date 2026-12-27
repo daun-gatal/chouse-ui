@@ -2,6 +2,9 @@
 // `docker compose run --rm seed` (Bun inside the CHouse image). Safe to run
 // again: every step checks what already exists first.
 //
+// After the sample data it prepares the lab's scenarios in ClickHouse
+// (scenarios.ts), then the example content in CHouse UI (showcase.ts).
+//
 // It prints one JSON report on stdout, which up.sh saves for the ready banner,
 // and exits non-zero when a required step failed. AI is optional, so a failed
 // AI step is reported but does not fail the run.
@@ -21,6 +24,7 @@ import {
   stringField,
 } from "./lib.ts";
 import type { AiChoice, FetchLike, LabConfig, LabServer, StepResult } from "./lib.ts";
+import { SCENARIO_STEPS, alertSinkUrl, runScenarios } from "./scenarios.ts";
 import { SHOWCASE_STEPS, runShowcase } from "./showcase.ts";
 
 /** Schema for the sample shop (raw orders, customers, a daily rollup fed by a materialized view) and a small finance table. */
@@ -162,7 +166,7 @@ export async function ensureAi(api: ChouseApi, choice: AiChoice): Promise<string
 }
 
 /** Steps whose failure is reported but does not fail the lab. */
-const OPTIONAL_STEPS = new Set<string>(["ai", ...SHOWCASE_STEPS]);
+const OPTIONAL_STEPS = new Set<string>(["ai", ...SCENARIO_STEPS, ...SHOWCASE_STEPS]);
 
 /** The loader's report: overall result plus one line per step. */
 export interface SeedReport {
@@ -186,6 +190,9 @@ export async function runSeed(env: Record<string, string | undefined>, fetchImpl
   for (const server of LAB_SERVERS) {
     steps.push(await runStep(`sample data ${server.version}`, () => loadSampleData(cfg, server, fetchImpl, retryMs)));
   }
+
+  // Situations for the screens to explain; they build on the sample tables.
+  steps.push(...(await runScenarios(cfg, fetchImpl, retryMs)));
 
   const api = new ChouseApi(cfg.chouseUrl, fetchImpl, retryMs);
   const login = await runStep("admin login", async () => {
@@ -222,7 +229,7 @@ export async function runSeed(env: Record<string, string | undefined>, fetchImpl
   }
 
   // Example content for every area; optional, like AI.
-  const showcase = defaultConnectionOk ? await runShowcase(api, defaultConnectionId, cfg.adminPassword) : [];
+  const showcase = defaultConnectionOk ? await runShowcase(api, defaultConnectionId, cfg.adminPassword, await alertSinkUrl(cfg)) : [];
   steps.push(...showcase);
 
   const ok = steps.filter((s) => !OPTIONAL_STEPS.has(s.step)).every((s) => s.ok);

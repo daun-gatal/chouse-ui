@@ -12,6 +12,7 @@ import { getObserveIncident, incidentTitle, listObserveIncidents, type IncidentS
 import { checkVolume, type VolumeBand } from "./baselines";
 import { isQuietStatus } from "./pipelineStatus";
 import { principalLabels, principalNodeLabels } from "./principals";
+import { keyPosition, parseSortingKey } from "./sortingKey";
 
 export type Allowed = (database: string | null | undefined, table: string | null | undefined) => boolean;
 
@@ -108,6 +109,40 @@ function impact(d: DatasetSummary): number {
   return (d.reads7d + 1) * Math.log2(2 + d.readers7d) * (1 + severity * 10) * (d.criticality === "critical" ? 3 : d.criticality === "important" ? 2 : 1);
 }
 
+export interface FilteredColumn {
+  column: string;
+  /** This column's filter hits over the hits of every column of the table: a share of filters, not of reads. */
+  share: number;
+  /** True when the column appears anywhere in the sorting key, as itself or inside an expression. */
+  inSortingKey: boolean;
+  /** 1-based position of the key expression that holds the column; null when it is not in the key. */
+  keyPosition: number | null;
+  /** True when the key holds the column only inside an expression such as `toStartOfHour(ts)`. */
+  keyWrapped: boolean;
+  /** That expression when `keyWrapped`, else null. */
+  keyExpression: string | null;
+  /** The key's first expression, which every later key column sits behind; null for a table with no key. */
+  firstKeyExpression: string | null;
+}
+
+/** The ten most-filtered columns of a table, each with its place in the sorting key. */
+export function filteredColumns(filterCounts: Record<string, number>, sortingKey: string): FilteredColumn[] {
+  const key = parseSortingKey(sortingKey);
+  const totalHits = Object.values(filterCounts).reduce((a, b) => a + b, 0) || 1;
+  return Object.entries(filterCounts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([column, hits]) => {
+    const place = keyPosition(key, column);
+    return {
+      column,
+      share: Math.round((hits / totalHits) * 100) / 100,
+      inSortingKey: place.position !== null,
+      keyPosition: place.position,
+      keyWrapped: place.wrapped,
+      keyExpression: place.expression,
+      firstKeyExpression: key[0] ?? null,
+    };
+  });
+}
+
 export async function datasetDetail(connectionId: string, database: string, table: string, canSeeQueryText: boolean): Promise<Record<string, unknown> | null> {
   const baseline = await one(sql`SELECT * FROM obs_table_baselines WHERE connection_id = ${connectionId} AND database_name = ${database} AND table_name = ${table}`);
   const catalog = await one(sql`SELECT * FROM obs_catalog_tables WHERE connection_id = ${connectionId} AND database_name = ${database} AND table_name = ${table}`);
@@ -141,9 +176,7 @@ export async function datasetDetail(connectionId: string, database: string, tabl
   const filtersRow = await one(sql`SELECT filter_columns FROM obs_usage_rollups WHERE connection_id = ${connectionId} AND database_name = ${database} AND table_name = ${table} AND principal_kind = '_filters'`);
   const filterCounts = filtersRow ? json<Record<string, number>>(filtersRow.filter_columns, {}) : {};
   const sortingKey = catalog ? str(catalog.sorting_key) : "";
-  const keyColumns = sortingKey.split(",").map((k) => k.trim().replace(/^.*\(|\).*$/g, ""));
-  const totalFilterRuns = Object.values(filterCounts).reduce((a, b) => a + b, 0) || 1;
-  const filters = Object.entries(filterCounts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([column, runs]) => ({ column, share: Math.round((runs / totalFilterRuns) * 100) / 100, inSortingKey: keyColumns.includes(column) }));
+  const filters = filteredColumns(filterCounts, sortingKey);
   const unread = (await all(sql`
     SELECT c.column_name, c.column_type FROM obs_catalog_columns c
     WHERE c.connection_id = ${connectionId} AND c.database_name = ${database} AND c.table_name = ${table}`)).map((c) => str(c.column_name));
@@ -495,6 +528,32 @@ export async function fingerprintSeries(connectionId: string, fingerprint: strin
 
 // --- capacity & cost -------------------------------------------------------------
 
+export interface CostRates {
+  perTibRead: number;
+  perCpuHour: number;
+}
+
+/**
+ * What a consumer's reads cost: TiB read at the per-TiB rate plus CPU hours at
+ * the per-CPU-hour rate. Rollup rows collected before CPU time was recorded
+ * (migration 1.79.0) hold 0 CPU seconds, so they add their read part only.
+ */
+export function usageCost(usage: { readBytes: number; cpuSeconds: number }, rates: CostRates): number {
+  return (usage.readBytes / 1024 ** 4) * rates.perTibRead + (usage.cpuSeconds / 3600) * rates.perCpuHour;
+}
+
+/**
+ * One consumer's line in the cost view. `cpuHours` is what the client shows and
+ * `cpuSeconds` stays for callers that already read it; both are the same figure.
+ */
+export function costedConsumer<T extends { readBytes: number; cpuSeconds: number }>(
+  usage: T,
+  label: string,
+  rates: CostRates,
+): T & { cpuHours: number; label: string; cost: number } {
+  return { ...usage, cpuHours: usage.cpuSeconds / 3600, label, cost: usageCost(usage, rates) };
+}
+
 export async function capacity(connectionId: string, allowed: Allowed, includeCost: boolean): Promise<Record<string, unknown>> {
   const forecasts = (await all(sql`SELECT * FROM obs_capacity_forecasts WHERE connection_id = ${connectionId} ORDER BY days_to_threshold`)).map((f) => ({
     node: str(f.node), disk: str(f.disk_name), usedRatio: num(f.used_ratio), growthPerDay: numOrNull(f.growth_bytes_per_day), daysToThreshold: numOrNull(f.days_to_threshold), threshold: num(f.threshold),
@@ -522,16 +581,16 @@ export async function capacity(connectionId: string, allowed: Allowed, includeCo
   if (includeCost) {
     const rates = await one(sql`SELECT * FROM obs_cost_rates WHERE id = 1`);
     const byConsumer = (await all(sql`
-      SELECT principal_kind, principal_id, SUM(read_bytes) AS bytes FROM obs_usage_rollups
+      SELECT principal_kind, principal_id, SUM(read_bytes) AS bytes, SUM(cpu_seconds) AS cpu_seconds FROM obs_usage_rollups
       WHERE connection_id = ${connectionId} AND principal_kind <> '_filters' AND day >= ${Date.now() - 30 * 86_400_000}
-      GROUP BY principal_kind, principal_id ORDER BY bytes DESC LIMIT 20`)).map((r) => ({ kind: str(r.principal_kind), id: str(r.principal_id), readBytes: num(r.bytes) }));
+      GROUP BY principal_kind, principal_id ORDER BY bytes DESC LIMIT 20`)).map((r) => ({ kind: str(r.principal_kind), id: str(r.principal_id), readBytes: num(r.bytes), cpuSeconds: num(r.cpu_seconds) }));
     const consumerLabels = await principalLabels(byConsumer);
-    const perTib = rates ? num(rates.per_tib_read) : 0;
+    const costRates: CostRates = { perTibRead: rates ? num(rates.per_tib_read) : 0, perCpuHour: rates ? num(rates.per_cpu_hour) : 0 };
     cost = {
       currency: rates ? str(rates.currency) : "USD",
-      perTibRead: perTib,
-      perCpuHour: rates ? num(rates.per_cpu_hour) : 0,
-      byConsumer: byConsumer.map((c) => ({ ...c, label: consumerLabels.get(`${c.kind}:${c.id}`) ?? c.id, cost: (c.readBytes / 1024 ** 4) * perTib })),
+      perTibRead: costRates.perTibRead,
+      perCpuHour: costRates.perCpuHour,
+      byConsumer: byConsumer.map((c) => costedConsumer(c, consumerLabels.get(`${c.kind}:${c.id}`) ?? c.id, costRates)),
     };
   }
   return { forecasts, history, growth, cold, trials, cost };

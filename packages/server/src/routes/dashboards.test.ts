@@ -596,6 +596,42 @@ describe("panel alerts", () => {
     expect((await call("peer", "GET", `/dashboards/${id}`)).json.data.alertCounts).toEqual({ [panelId]: 1 });
   });
 
+  it("offers a template's recommended alerts, which are created as ordinary panel alerts", async () => {
+    const copy = await call("owner", "POST", "/dashboards/templates/replication/instantiate", { connectionScope: { kind: "any" } });
+    const id = copy.json.data.dashboard.id;
+    const recommended = copy.json.data.recommendedAlerts;
+    expect(recommended.map((a: { panelTitle: string }) => a.panelTitle)).toEqual(["Max replica delay", "Read-only replicas"]);
+    expect(copy.json.data.alertCounts).toEqual({});
+    const input = (a: { name: string; severity: string; config: object }, channelIds: string[]): Record<string, unknown> =>
+      ({ name: a.name, severity: a.severity, connectionId: "conn-1", channelIds, enabled: true, config: { ...a.config, values: {} } });
+    const [delay, readOnly] = recommended;
+    // A channel is required, and it must exist.
+    expect((await call("owner", "POST", `/dashboards/${id}/panels/${delay.panelId}/alerts`, input(delay, []))).status).toBe(400);
+    expect((await call("owner", "POST", `/dashboards/${id}/panels/${delay.panelId}/alerts`, input(delay, ["nope"]))).status).toBe(400);
+    // Without alerting:edit none is created; nor by someone who has it but cannot see the dashboard (404, as for any read).
+    expect((await call("viewOnly", "POST", `/dashboards/${id}/panels/${delay.panelId}/alerts`, input(delay, [channelId]))).status).toBe(403);
+    expect((await call("observer", "POST", `/dashboards/${id}/panels/${delay.panelId}/alerts`, input(delay, [channelId]))).status).toBe(404);
+    expect((await call("owner", "GET", `/dashboards/${id}`)).json.data.alertCounts).toEqual({});
+    // One fails, the other is created and stays.
+    const ok = await call("owner", "POST", `/dashboards/${id}/panels/${delay.panelId}/alerts`, input(delay, [channelId]));
+    const failed = await call("owner", "POST", `/dashboards/${id}/panels/${readOnly.panelId}/alerts`, input(readOnly, ["nope"]));
+    expect([ok.status, failed.status]).toEqual([201, 400]);
+    expect(failed.json.error.message).toBe("Unknown notification channel: nope");
+    expect(ok.json.data).toMatchObject({ name: "Max replica delay alert", severity: "critical", ownerId: "u-owner", config: { kind: "threshold", column: "delay", reduce: "last", op: ">=", value: 300, forEvaluations: 3, everyMinutes: 1 } });
+    const after = (await call("owner", "GET", `/dashboards/${id}`)).json.data;
+    expect(after.alertCounts).toEqual({ [delay.panelId]: 1 });
+    // Still recommended: the browser leaves out the panels that have an alert.
+    expect(after.recommendedAlerts).toHaveLength(2);
+    // It is an ordinary alert: editable and deletable.
+    expect((await call("owner", "PUT", `/dashboards/${id}/alerts/${ok.json.data.id}`, { ...input(delay, [channelId]), severity: "warning" })).json.data.severity).toBe("warning");
+    expect((await call("owner", "DELETE", `/dashboards/${id}/alerts/${ok.json.data.id}`)).status).toBe(200);
+  });
+
+  it("recommends no alert on a dashboard that has no template panel", async () => {
+    const created = await create();
+    expect(created.recommendedAlerts).toEqual([]);
+  });
+
   it("refuses a save that turns a watched panel into a text panel", async () => {
     const created = await create();
     const id = created.dashboard.id;

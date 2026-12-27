@@ -23,6 +23,11 @@ const table: FieldSpec[] = [
 
 export const ACTION_META: Record<ActionType, { label: string; summary: string; fields: FieldSpec[] }> = {
   kill_query: { label: "Kill query", summary: "Stop one running query", fields: [{ key: "queryId", label: "Query id", kind: "text", placeholder: "7f3a…" }] },
+  kill_mutation: {
+    label: "Kill mutation",
+    summary: "Stop one unfinished mutation. Parts it already rewrote stay rewritten; a mutation id belongs to one shard (its replica set), so it is killed only there",
+    fields: [...table, { key: "mutationId", label: "Mutation id", kind: "text", placeholder: "mutation_4.txt" }],
+  },
   pause_scheduled_job: { label: "Pause scheduled job", summary: "Stop a job from firing", fields: [{ key: "jobId", label: "Job id", kind: "text" }] },
   resume_scheduled_job: { label: "Resume scheduled job", summary: "Let a paused job fire again", fields: [{ key: "jobId", label: "Job id", kind: "text" }] },
   delay_scheduled_job: {

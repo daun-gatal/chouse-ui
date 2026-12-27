@@ -6,7 +6,7 @@ import { ClickHouseService } from "./clickhouse";
 
 // Mock dependencies
 const mockJsonFn = mock();
-const mockQueryFn = mock(async () => ({ json: mockJsonFn }));
+const mockQueryFn = mock<(args: Record<string, unknown>) => Promise<Record<string, unknown>>>(async () => ({ json: mockJsonFn }));
 const mockCommandFn = mock(async () => ({}));
 const mockPingFn = mock(async () => ({ success: true }));
 const mockCloseFn = mock(async () => { });
@@ -512,22 +512,30 @@ describe("ClickHouse Service", () => {
     });
 
     describe("getPartsPressure", () => {
+        const chError = (code: number, message: string): Error => Object.assign(new Error(message), { code: String(code) });
+        const sentQueries = (): string[] => mockQueryFn.mock.calls.map((call) => String((call[0] as { query: string }).query));
+
         it("should map per-table parts pressure rows and coerce numbers", async () => {
             mockJsonFn.mockResolvedValue({
                 data: [
                     {
                         database: "default",
                         table: "events",
-                        active_parts: "250",
-                        max_parts_in_partition: "240",
+                        active_parts: "1250",
+                        max_parts_in_partition: "1240",
                         rows: "1000000",
                         bytes: "5000000",
                         merges_running: "1",
                         insert_parts_per_min: 12,
-                        merge_parts_per_min: 4,
-                        parts_threshold: 300,
-                        net_parts_per_min: 8,
-                        eta_minutes: 7.5,
+                        merge_parts_per_min: 10,
+                        merges_per_min: 2,
+                        parts_threshold: 3000,
+                        parts_to_delay_insert: 1000,
+                        max_avg_part_size_for_too_many_parts: "1073741824",
+                        avg_part_bytes: 4032,
+                        state: "delaying",
+                        net_parts_per_min: 4,
+                        eta_minutes: 440,
                     },
                 ],
             });
@@ -538,23 +546,31 @@ describe("ClickHouse Service", () => {
             expect(result[0]).toEqual({
                 database: "default",
                 table: "events",
-                active_parts: 250,
-                max_parts_in_partition: 240,
+                active_parts: 1250,
+                max_parts_in_partition: 1240,
                 rows: 1000000,
                 bytes: 5000000,
                 merges_running: 1,
                 insert_parts_per_min: 12,
-                merge_parts_per_min: 4,
-                parts_threshold: 300,
-                net_parts_per_min: 8,
-                eta_minutes: 7.5,
+                merge_parts_per_min: 10,
+                merges_per_min: 2,
+                parts_threshold: 3000,
+                parts_to_delay_insert: 1000,
+                max_avg_part_size_for_too_many_parts: 1073741824,
+                avg_part_bytes: 4032,
+                state: "delaying",
+                net_parts_per_min: 4,
+                eta_minutes: 440,
             });
 
             const call = (mockQueryFn as any).mock.calls[0];
             const queryParams = call[0] as any;
             expect(queryParams.query).toContain("system.parts");
             expect(queryParams.query).toContain("parts_to_throw_insert");
+            expect(queryParams.query).toContain("parts_to_delay_insert");
             expect(queryParams.query).toContain("system.part_log");
+            expect(queryParams.query).toContain("sumIf(length(merged_from), event_type = 'MergeParts')");
+            expect(queryParams.query).toContain("LIMIT 50");
             expect(queryParams.format).toBe("JSON");
         });
 
@@ -570,8 +586,9 @@ describe("ClickHouse Service", () => {
                         bytes: 200,
                         merges_running: 0,
                         insert_parts_per_min: 1,
-                        merge_parts_per_min: 3,
-                        parts_threshold: 300,
+                        merge_parts_per_min: 4,
+                        merges_per_min: 1,
+                        parts_threshold: 3000,
                         net_parts_per_min: -2,
                         eta_minutes: -1,
                     },
@@ -582,6 +599,7 @@ describe("ClickHouse Service", () => {
 
             expect(result[0].eta_minutes).toBe(-1);
             expect(result[0].net_parts_per_min).toBe(-2);
+            expect(result[0].state).toBe("ok");
         });
 
         it("should return empty array when no parts", async () => {
@@ -590,6 +608,82 @@ describe("ClickHouse Service", () => {
             const result = await service.getPartsPressure(10);
 
             expect(result).toEqual([]);
+        });
+
+        it("still lists the tables when the server has no system.part_log", async () => {
+            mockQueryFn.mockImplementationOnce(async () => { throw chError(60, "Table system.part_log does not exist. (UNKNOWN_TABLE)"); });
+            mockJsonFn.mockResolvedValue({ data: [{ database: "d", table: "t", max_parts_in_partition: 4, parts_threshold: 3000 }] });
+
+            const result = await service.getPartsPressure(10);
+
+            expect(result).toHaveLength(1);
+            expect(result[0].insert_parts_per_min).toBe(0);
+            const queries = sentQueries();
+            expect(queries).toHaveLength(2);
+            expect(queries[0]).toContain("system.part_log");
+            expect(queries[1]).not.toContain("system.part_log");
+        });
+
+        it("does not retry an error that is not about part_log", async () => {
+            mockQueryFn.mockImplementation(async () => { throw chError(241, "Memory limit exceeded"); });
+
+            await expect(service.getPartsPressure(10)).rejects.toThrow();
+            expect(sentQueries()).toHaveLength(1);
+        });
+    });
+
+    describe("getInsertSizes", () => {
+        const chError = (code: number, message: string): Error => Object.assign(new Error(message), { code: String(code) });
+        const sentArgs = (index: number): Record<string, unknown> => mockQueryFn.mock.calls[index]?.[0] as Record<string, unknown>;
+
+        it("passes the table as parameters, caps the time and maps the buckets", async () => {
+            mockJsonFn.mockResolvedValue({ data: [{ inserts: "3", small: "1", medium: "1", large: "1", median_rows: "3000" }] });
+
+            const result = await service.getInsertSizes("pp", "t'; DROP TABLE x --");
+
+            expect(result).toEqual({ available: true, reason: null, hours: 24, inserts: 3, small: 1, medium: 1, large: 1, median_rows: 3000, truncated: false });
+            const args = sentArgs(0);
+            expect(args.query_params).toEqual({ database: "pp", table: "t'; DROP TABLE x --" });
+            expect(String(args.query)).not.toContain("DROP TABLE");
+            expect(args.clickhouse_settings).toMatchObject({ max_execution_time: 15 });
+        });
+
+        it("answers unavailable when part_log does not exist", async () => {
+            mockQueryFn.mockImplementation(async () => { throw chError(60, "Table system.part_log does not exist. (UNKNOWN_TABLE)"); });
+
+            const result = await service.getInsertSizes("pp", "t");
+
+            expect(result).toMatchObject({ available: false, reason: "part_log_missing", inserts: 0 });
+        });
+
+        it("answers unavailable when the login may not read part_log", async () => {
+            mockQueryFn.mockImplementation(async () => { throw chError(497, "Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.part_log. (ACCESS_DENIED)"); });
+
+            const result = await service.getInsertSizes("pp", "t");
+
+            expect(result).toMatchObject({ available: false, reason: "part_log_denied" });
+        });
+
+        it("throws any other failure", async () => {
+            mockQueryFn.mockImplementation(async () => { throw chError(241, "Memory limit exceeded"); });
+
+            await expect(service.getInsertSizes("pp", "t")).rejects.toThrow();
+        });
+    });
+
+    describe("getNodeRead", () => {
+        it("returns the host and the size of its cluster", async () => {
+            mockJsonFn.mockResolvedValue({ data: [{ host: "ch-1a", widest: ["6", "prod"] }] });
+
+            expect(await service.getNodeRead()).toEqual({ host: "ch-1a", nodes: 6, cluster: "prod" });
+        });
+
+        it("reads one node when system.clusters may not be read", async () => {
+            mockQueryFn.mockImplementation(async () => {
+                throw Object.assign(new Error("Not enough privileges. necessary to have the grant SELECT ON system.clusters. (ACCESS_DENIED)"), { code: "497" });
+            });
+
+            expect(await service.getNodeRead()).toEqual({ host: "", nodes: 1, cluster: null });
         });
     });
 

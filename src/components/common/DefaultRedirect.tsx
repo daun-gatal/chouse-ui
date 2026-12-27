@@ -34,7 +34,9 @@ export const DefaultRedirect = () => {
   // Check what pages user has access to, in priority order.
   // chouse-fleet pivots the default landing to /fleet — operators arriving at
   // the app should see every cluster, not a single-connection home.
-  const canViewFleet = hasAnyPermission([RBAC_PERMISSIONS.CONNECTIONS_VIEW]);
+  // The same permission the /fleet route asks for: connections:view alone opens
+  // Admin › Connections, not Fleet, and would land on a "no access" page.
+  const canViewFleet = hasAnyPermission([RBAC_PERMISSIONS.FLEET_VIEW]);
   const canViewOverview = true; // Visible to all authenticated users
   const canViewExplorer = hasAnyPermission(EXPLORER_ACCESS_PERMISSIONS);
   const canViewMetrics = hasAnyPermission([

@@ -17,7 +17,7 @@ The workspace editor is a Monaco-based SQL editor with schema-aware completion, 
 
 - Execute runs through the server proxy: JWT → RBAC → SQL parse → [data access rules](/docs/data-access-rules/) → ClickHouse
 - **Per-query execution statistics** accompany each result: duration, rows read/written, bytes
-- Results render in a dense grid; export via the [download dialog](/docs/explorer-export/)
+- Results render in a dense grid; export the loaded rows, or the whole result of a `SELECT`, via the [download dialog](/docs/explorer-export/)
 
 ## Visual EXPLAIN
 

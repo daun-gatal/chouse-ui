@@ -9,7 +9,7 @@ The individual collectors run by the observability service (ADR 0016): each is a
 - `[lineage.ts:lineageCollector]`, `[lineage.ts:buildObservedGraph]` - observed lineage from `system.query_log`.
 - `[pipelines.ts:pipelinesCollector]` - pipeline samples, status, incidents.
 - `[tables.ts:tablesCollector]` - write cadence and volume baselines from `system.part_log`.
-- `[usage.ts:usageCollector]` - readers, filter columns, criticality, known-good query patterns.
+- `[usage.ts:usageCollector]` - readers, filter columns, criticality, known-good query patterns; `[usage.ts:usageReadsQuery]` - the `system.query_log` read behind the rollups; `[usage.ts:usageRollup]` - one query_log group as its rollup row; `[usage.ts:attributedBytes]`, `[usage.ts:attributedCpuSeconds]` - a table's share of a query's bytes and CPU seconds.
 - `[queries.ts:queriesCollector]` - hourly query-shape rollups and regressions.
 - `[profiles.ts:profilesCollector]` - sampled column profiles.
 - `[capacity.ts:capacityCollector]`, `[capacity.ts:CAPACITY_THRESHOLD]` - disk samples and forecasts.
@@ -20,6 +20,8 @@ The individual collectors run by the observability service (ADR 0016): each is a
 - Pipeline incidents open only when the pipeline is upstream of important data (`[pipelines.ts:pipelinesCollector]`).
 - Query rollups are bounded to the top `OBSERVE_MAX_FINGERPRINTS` shapes (`[queries.ts:queriesCollector]`).
 - Lineage is incremental by watermark and aggregated in ClickHouse (`[lineage.ts:lineageCollector]`).
+- Usage bytes count each query once: `system.query_log` has one `read_bytes` per query, so a query that read N user tables gives each 1/N of it. A consumer's total across tables is then what its queries read; a table's figure is an equal share, not a measured per-table read. `reads` is not split (`[usage.ts:attributedBytes]`).
+- Usage CPU time is `ProfileEvents['OSCPUVirtualTimeMicroseconds'] / 1e6` per query, summed per group and split across tables by the same 1/N rule, so a consumer's CPU seconds count each query once. It is stored in `obs_usage_rollups.cpu_seconds` (migration 1.79.0). Rows collected before that migration hold 0 and are not re-read, so they carry no CPU time (`[usage.ts:usageReadsQuery]`, `[usage.ts:attributedCpuSeconds]`).
 - Fleet output contract is unchanged from the former FleetPoller: one `fleet_snapshots` row per (connection, metric, tick), pruned after `FLEET_RETENTION_HOURS`, with alert rules evaluated every tick (`[fleet.ts:fleetCollector]`).
 
 ## Side Effects

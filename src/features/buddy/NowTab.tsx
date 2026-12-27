@@ -32,6 +32,8 @@ export function itemPath(item: BriefingItem): string | null {
   if (ref?.type === "incident") return dataPaths.incident(ref.source === "observe" ? "observe" : "data_health", ref.id);
   if (ref?.type === "job") return dataPaths.job(ref.id);
   if (ref?.type === "promise") return dataPaths.promises();
+  // `guide` is how Monitoring › Metrics picks its tab from the address.
+  if (ref?.type === "monitoring") return ref.view === "cluster" ? "/monitoring/cluster" : "/monitoring/metrics?guide=parts";
   if (item.kind === "connection") return "/fleet";
   return null;
 }

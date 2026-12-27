@@ -35,11 +35,32 @@ server gets the same sample data and its own connection. The loader fills:
 |---|---|
 | **SQL workspace** | `shop` and `analytics` databases with 2 million orders, a materialized view, a small `finance` database, and four shared saved queries. |
 | **Monitoring** | A steady query load, new orders every 30 seconds, one slow query every 2 minutes and one failing query every 10 minutes. |
-| **Dashboards** | *Shop sales*, and the *ClickHouse overview*, *Query latency* and *Disk and tables* templates. |
+| **Dashboards** | *Shop sales*, and the *ClickHouse overview*, *Query latency*, *Disk and tables*, *Merges and parts* and *Replication* templates. |
 | **Data** | Two data-health promises. One holds; *Shop orders are in EUR* breaks on purpose, so there is an incident to investigate. |
-| **Alerts and schedules** | A fleet threshold rule and a daily report that has already run once. |
+| **Alerts and schedules** | A fleet threshold rule, a channel (*Lab alert sink*) that keeps what it receives inside the lab, and a daily report that has already run once. |
 | **Access control** | Teammates `maya` (analyst), `devon` (developer) and `vic` (viewer), and a data access policy that limits analysts to the sample databases. |
 | **Context** | Descriptions, owners and a `revenue` metric for the sample tables. |
+
+## What to look at
+
+The default connection, *Lab ClickHouse 26.5*, has two problems running on purpose, and the 26.3 server has a login that can only read. They are there so the screens that explain them have something real to show.
+
+| Situation | Where to look | What you should see |
+|---|---|---|
+| **Inserts are being delayed.** A tracker writes a few rows at a time, about 100 times a minute, into `shop.page_events`. | [Monitoring › Metrics › Parts pressure](/docs/monitoring-metrics/#parts-pressure), **Data › Pipelines**, the *Merges and parts* dashboard, and the **Needs attention** strip on [Fleet](/docs/fleet/#needs-attention) | The table holds about 100 parts in one partition, past its delay threshold of 40 and below its reject threshold of 400, so it is **Delaying**. Open the row: nearly every insert is under 1,000 rows, and the writer is the ClickHouse user `page_tracker`, client `page-tracker/1.4`. |
+| **Three mutations are stuck on one part.** | [Monitoring › Cluster › Mutations](/docs/monitoring-cluster-activity/#mutations-stuck-behind-one-part) | Three unfinished mutations on `shop.returns` with the same failed part and the same error. One is marked **Oldest of 3**, the others **Behind** it. Open the oldest for the evidence, and **Propose kill**. |
+| **A login that can only read.** | **Admin › Connections**, add a connection and press **Test connection** | What a read-only ClickHouse login can and can't serve, and that it [can be saved](/docs/connections/#a-login-that-can-only-read). |
+| **Alerts that stay in the lab.** | **Admin › Alerting**, then `SELECT * FROM lab.alert_sink` in the SQL workspace | Every notification sent to *Lab alert sink* is a row of that table. Use it as the channel when you set up the [recommended alerts](/docs/dashboards/#recommended-alerts) on the *Merges and parts* dashboard. |
+
+Things to try:
+
+1. **Fix the stuck mutations.** Open the oldest one and press **Propose kill** to see the fix it files. A kill needs two approvers other than the proposer and a remediation credential on the connection, which the lab does not set up. To finish it in the lab, run it in the SQL workspace as `admin`: `KILL MUTATION WHERE database = 'shop' AND table = 'returns' AND mutation_id = '<the oldest id>'`. The other two finish within seconds. The error names the cause: one row has `quantity_text = 'two'`.
+2. **Find the tiny batches** in **Monitoring › Query logs**: filter on `lab:tiny-batches`.
+3. **Test the read-only login**: host `clickhouse-26-3`, port `8123`, user `lab_readonly`, SSL off. The password is the lab's ClickHouse password: run `grep '^CLICKHOUSE_PASSWORD=' .devcontainer/lab/.env` in the terminal.
+
+`shop.page_events` can't reach its reject threshold, and it cleans up after itself.
+
+The lab runs the published CHouse UI image. What each screen shows depends on that image's version: the states and actions above are in CHouse UI 3.19 and newer. On 3.18 Parts pressure shows the table against its reject threshold only, the Mutations table lists the three rows without tying them together, and the read-only login can be tested but not saved.
 
 ## Four ClickHouse versions
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createClient, ClickHouseClient, ClickHouseSettings } from "@clickhouse/client";
+import { createClient, type ClickHouseClient, type ClickHouseSettings } from "@clickhouse/client";
 import type { ConnectionConfig } from "../../types";
 import { logger } from "../../utils/logger";
 
@@ -8,6 +8,17 @@ import { logger } from "../../utils/logger";
  * own client so they never wait behind long statements (ADR 0033 §2).
  */
 export type ClientLane = "statements" | "service";
+
+/**
+ * Limits every pooled client sends unless a request overrides them. A login
+ * whose profile is read-only refuses them, so the executor sends such a
+ * login's requests with each of these names set to `undefined`.
+ */
+export const POOL_BASE_SETTINGS: ClickHouseSettings = {
+    max_result_rows: "10000",
+    max_result_bytes: "10000000",
+    result_overflow_mode: "break",
+};
 
 type ClientFactory = (config: Parameters<typeof createClient>[0]) => ClickHouseClient;
 
@@ -53,11 +64,6 @@ export class ClientManager {
 
         logger.debug({ module: "ClientManager" }, "No existing client found, creating new one");
 
-        const baseSettings: Record<string, unknown> = {
-            max_result_rows: "10000",
-            max_result_bytes: "10000000",
-            result_overflow_mode: "break",
-        };
 
         const client = this.clientFactory({
             url: config.url,
@@ -65,7 +71,7 @@ export class ClientManager {
             password: config.password || "",
             database: config.database,
             request_timeout: 300000,
-            clickhouse_settings: baseSettings as ClickHouseSettings,
+            clickhouse_settings: POOL_BASE_SETTINGS,
         });
 
         this.clients.set(key, {

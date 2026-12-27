@@ -10,7 +10,9 @@ import {
   holdsPrivilege,
   parseGrantLines,
   privilegeReportMessage,
+  profileReadOnlyNote,
   quoteGrantName,
+  readOnlyRoleScript,
   type PrivilegeTreeRow,
 } from "./connectionPrivileges";
 
@@ -173,6 +175,8 @@ interface FakeServer {
   privilegesTree?: PrivilegeTreeRow[] | "denied";
   /** What `system.databases` lists; unset makes the query fail. */
   databases?: string[];
+  /** The profile's `readonly`; unset makes the query fail. */
+  readonly?: number;
 }
 
 class FakeClickHouseError extends Error {
@@ -215,6 +219,7 @@ function fakeClient(server: FakeServer): { client: ChExecutor; queries: string[]
         if (server.privilegesTree === "denied") throw new FakeClickHouseError("ACCESS_DENIED", "Not enough privileges");
         return respond(server.privilegesTree ?? TREE_ROWS);
       }
+      if (query === "SELECT getSetting('readonly')" && server.readonly !== undefined) return respond([String(server.readonly)], true);
       throw new Error(`unexpected query: ${query}`);
     },
   };
@@ -265,24 +270,121 @@ describe("checkConnectionPrivileges", () => {
       "GRANT SELECT ON system.users TO `chouse-ro`;",
       "GRANT CREATE USER, ALTER USER, DROP USER, CREATE ROLE, ALTER ROLE, DROP ROLE, ROLE ADMIN ON *.* TO `chouse-ro`;",
     ]);
-    // Access admin is optional: counted and scripted apart from what blocks the save.
-    expect(feature(report, "access_admin").required).toBe(false);
+    // Only reading blocks the save: the rest is counted and scripted apart.
+    for (const id of ["query_control", "data_editing", "access_admin"]) expect(feature(report, id).required).toBe(false);
     expect(report.complete).toBe(false);
-    expect(report.missingCount).toBe(5);
-    expect(report.optionalMissingCount).toBe(8);
+    expect(report.missingCount).toBe(2);
+    expect(report.optionalMissingCount).toBe(11);
     expect(report.grantScript.split("\n")).toEqual([
       "GRANT SELECT ON system.processes TO `chouse-ro`;",
       "GRANT SELECT ON system.metric_log TO `chouse-ro`;",
-      "GRANT KILL QUERY ON *.* TO `chouse-ro`;",
-      "GRANT ALTER TABLE, DROP TABLE ON analytics.* TO `chouse-ro`;",
     ]);
     expect(report.optionalGrantScript.split("\n")).toEqual([
+      "GRANT KILL QUERY ON *.* TO `chouse-ro`;",
+      "GRANT ALTER TABLE, DROP TABLE ON analytics.* TO `chouse-ro`;",
       "GRANT SELECT ON system.users TO `chouse-ro`;",
       "GRANT CREATE USER, ALTER USER, DROP USER, CREATE ROLE, ALTER ROLE, DROP ROLE, ROLE ADMIN ON *.* TO `chouse-ro`;",
     ]);
     const message = privilegeReportMessage(report);
-    expect(message).toStartWith("chouse-ro is missing 5 privileges across 4 features. Run as an admin, then save again:\nGRANT SELECT ON system.processes");
+    expect(message).toStartWith("chouse-ro is missing 2 privileges across 2 features. Run as an admin, then save again:\nGRANT SELECT ON system.processes");
     expect(message).not.toContain("CREATE USER");
+    expect(message).not.toContain("KILL QUERY");
+    expect(message).not.toContain("ALTER TABLE");
+  });
+
+  it("saves a login that can only read, and reports what is optional and missing", async () => {
+    const { client } = fakeClient({
+      grantsFinal: ["GRANT SHOW ON *.* TO ro", "GRANT SELECT ON system.* TO ro"],
+      tables: Object.fromEntries(["users", "roles", "grants", "role_grants"].map((table) => [table, { type: "ACCESS_DENIED", message: "Not enough privileges" }])),
+      databases: ["default", "system"],
+      readonly: 0,
+    });
+    const report = await checkConnectionPrivileges(client, { username: "ro", database: "shop" });
+    expect(report.ok).toBe(true);
+    expect(report.complete).toBe(false);
+    expect(report.missingCount).toBe(0);
+    expect(report.grantScript).toBe("");
+    for (const id of ["core", "monitoring", "observability"]) expect(feature(report, id)).toMatchObject({ required: true, status: "granted" });
+    expect(feature(report, "query_control")).toMatchObject({ required: false, status: "missing", missing: ["KILL QUERY ON *.*"], grants: ["GRANT KILL QUERY ON *.* TO ro;"] });
+    expect(feature(report, "data_editing")).toMatchObject({
+      required: false,
+      status: "missing",
+      missing: ["CREATE TABLE ON shop.*", "INSERT ON shop.*", "ALTER TABLE ON shop.*", "DROP TABLE ON shop.*"],
+      grants: ["GRANT CREATE TABLE, INSERT, ALTER TABLE, DROP TABLE ON shop.* TO ro;"],
+    });
+    expect(feature(report, "access_admin")).toMatchObject({ required: false, status: "missing" });
+    // Each optional feature says what a person cannot do without it; a required one has nothing to say.
+    for (const id of ["query_control", "data_editing", "access_admin"]) expect(feature(report, id).withoutIt?.length).toBeGreaterThan(0);
+    expect(feature(report, "data_editing").withoutIt).toContain("Importing data from a file");
+    expect("withoutIt" in feature(report, "core")).toBe(false);
+    expect(report.optionalGrantScript.split("\n").slice(0, 2)).toEqual([
+      "GRANT KILL QUERY ON *.* TO ro;",
+      "GRANT CREATE TABLE, INSERT, ALTER TABLE, DROP TABLE ON shop.* TO ro;",
+    ]);
+    expect(privilegeReportMessage(report)).toBe("ro is missing 0 privileges across 0 features.");
+  });
+
+  it("still refuses a login that cannot read the system tables", async () => {
+    const denied = (table: string): { type: string; message: string } => ({ type: "ACCESS_DENIED", message: `Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.${table}. (ACCESS_DENIED)` });
+    const { client } = fakeClient({
+      grantsFinal: ["GRANT ALL ON shop.* TO writer", "GRANT KILL QUERY ON *.* TO writer"],
+      tables: { query_log: denied("query_log"), parts: denied("parts"), tables: denied("tables") },
+    });
+    const report = await checkConnectionPrivileges(client, { username: "writer", database: "shop" });
+    expect(report.ok).toBe(false);
+    expect(feature(report, "core")).toMatchObject({ required: true, status: "missing", missing: ["SELECT ON system.tables"] });
+    expect(feature(report, "monitoring").status).toBe("missing");
+    expect(feature(report, "data_editing").status).toBe("granted");
+    expect(report.grantScript).toContain("GRANT SELECT ON system.query_log TO writer;");
+  });
+
+  it("writes a read-only role script for a shared login, quoting odd names", async () => {
+    const { client } = fakeClient({ grantsFinal: FULL_GRANTS });
+    const report = await checkConnectionPrivileges(client, { username: "svc-chouse", database: "my db" });
+    expect(report.readOnlyRoleScript).toBe(readOnlyRoleScript("svc-chouse", "my db"));
+    const lines = (report.readOnlyRoleScript ?? "").split("\n");
+    expect(lines.filter((line) => !line.startsWith("--"))).toEqual([
+      "CREATE ROLE IF NOT EXISTS chouse_readonly;",
+      "GRANT SELECT ON system.* TO chouse_readonly;",
+      "GRANT SHOW ON *.* TO chouse_readonly;",
+      "GRANT SHOW SETTINGS PROFILES ON *.* TO chouse_readonly;",
+      "GRANT chouse_readonly TO `svc-chouse`;",
+    ]);
+    const comments = lines.filter((line) => line.startsWith("--")).join("\n");
+    expect(comments).toContain("system.query_log shows the text of every user's queries");
+    expect(comments).toContain("system.part_log exception text can contain data values");
+    expect(comments).toContain("system.processes shows other users' running queries");
+    expect(comments).toContain("-- GRANT SELECT ON `my db`.* TO chouse_readonly;");
+    // A name cannot close the quoting or start a statement of its own.
+    const hostile = readOnlyRoleScript("u`; DROP USER x; --", "d\\`\nGRANT ALL");
+    expect(hostile).toContain("GRANT chouse_readonly TO `u\\`; DROP USER x; --`;");
+    expect(hostile).toContain("-- GRANT SELECT ON your_database.* TO chouse_readonly;");
+    expect(hostile.split("\n").filter((line) => !line.startsWith("--") && !/^(CREATE ROLE IF NOT EXISTS|GRANT (SELECT|SHOW|chouse_readonly)) /.test(line))).toEqual([]);
+  });
+
+  it("reports a read-only profile as a note, without changing what blocks", async () => {
+    for (const [level, phrase] of [[1, "readonly = 1"], [2, "readonly = 2"]] as const) {
+      const { client } = fakeClient({ grantsFinal: FULL_GRANTS, readonly: level });
+      const report = await checkConnectionPrivileges(client, { username: "u" });
+      expect(report.ok).toBe(true);
+      expect(report.profileReadOnly).toBe(level);
+      expect(report.profileNote).toContain(phrase);
+    }
+    expect(profileReadOnlyNote(1)).toStartWith("This login is read-only at the profile level (readonly = 1): CHouse cannot attach its usual limits and tags; attribution uses query ids.");
+    expect(profileReadOnlyNote(1)).toContain("readonly = 2");
+
+    const plain = await checkConnectionPrivileges(fakeClient({ grantsFinal: FULL_GRANTS, readonly: 0 }).client, { username: "u" });
+    expect(plain.profileReadOnly).toBe(0);
+    expect("profileNote" in plain).toBe(false);
+    // The setting could not be read: unknown, and nothing fails.
+    const unknown = await checkConnectionPrivileges(fakeClient({ grantsFinal: FULL_GRANTS }).client, { username: "u" });
+    expect(unknown).toMatchObject({ ok: true, profileReadOnly: null });
+  });
+
+  it("asks for the profile before the other checks, so a read-only login is known before they run side by side", async () => {
+    const { client, queries } = fakeClient({ grantsFinal: FULL_GRANTS, readonly: 1 });
+    await checkConnectionPrivileges(client, { username: "u" });
+    expect(queries[0]).toBe("SELECT getSetting('readonly')");
   });
 
   it("checks data editing on the default database when none is set, quoting odd names", async () => {
@@ -378,8 +480,11 @@ describe("checkConnectionPrivileges", () => {
     expect(report.optionalGrantScript).toBe("");
   });
 
-  it("marks only ClickHouse access admin optional", () => {
-    expect(PRIVILEGE_FEATURES.filter((f) => !f.required).map((f) => f.id)).toEqual(["access_admin"]);
+  it("requires only the features that read", () => {
+    expect(PRIVILEGE_FEATURES.filter((f) => f.required).map((f) => f.id)).toEqual(["core", "monitoring", "observability"]);
+    // What is required holds no privilege beyond reading system tables.
+    expect(PRIVILEGE_FEATURES.filter((f) => f.required).flatMap((f) => f.privileges)).toEqual([]);
+    for (const optional of PRIVILEGE_FEATURES.filter((f) => !f.required)) expect(optional.withoutIt?.length).toBeGreaterThan(0);
   });
 
   it("reports, for information, what the user can do in the other databases", async () => {
@@ -533,6 +638,18 @@ describe("checkConnectionPrivileges on a role-ceiling connection", () => {
     expect(report.ok).toBe(false);
     expect(report.grantScript).toBe("GRANT KILL QUERY ON *.* TO chouse_system;");
     expect(report.grantScript).not.toContain("svc");
+  });
+
+  it("still requires the system role to stop queries on both kinds that have one, and offers no read-only script", async () => {
+    for (const kind of ["shared_ceiling", "personal"]) {
+      const { client } = fakeClient({ grantsFinal: "unsupported", grants: ["GRANT chouse_system TO svc"], roles: { chouse_system: ["GRANT SELECT ON system.* TO chouse_system", "GRANT SHOW ON *.* TO chouse_system"] }, databases: [] });
+      const report = await checkConnectionPrivileges(client, { username: "svc", database: "shop", ceiling: { kind, systemRole: "chouse_system" } });
+      expect(report.ok).toBe(false);
+      expect(feature(report, "query_control")).toMatchObject({ required: true, status: "missing", missing: ["KILL QUERY ON *.*"], source: "system_role" });
+      expect("withoutIt" in feature(report, "query_control")).toBe(false);
+      expect(report.features.filter((f) => f.required).map((f) => f.id)).toEqual(["core", "monitoring", "observability", "query_control", kind === "personal" ? "clickhouse_users" : "clickhouse_roles"]);
+      expect("readOnlyRoleScript" in report).toBe(false);
+    }
   });
 
   it("leaves a shared connection's report without the new fields", async () => {

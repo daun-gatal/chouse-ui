@@ -2,7 +2,9 @@ import {
   classifiedAppError,
   classifyClickHouseError,
   clickhouseErrorCode,
+  deniedSystemTables,
   executorForConfig,
+  isGrantError,
   serviceActor,
   ownerAccount,
   ownerAccountSql,
@@ -29,6 +31,24 @@ import { mutationCountStatement, type ParsedMutation } from "./ddlSimulator";
 import { logger } from "../utils/logger";
 import { quoteIdentifier } from "../utils/sqlIdentifier";
 import { activeQueryObserver, jsonSize, reportQuery } from "./queryObserver";
+import {
+  buildInsertSizesQuery,
+  buildNodeReadQuery,
+  buildPartsPressureQuery,
+  INSERT_SIZE_TIMEOUT_SECONDS,
+  toInsertSizes,
+  toNodeRead,
+  toPartsPressureRow,
+  unavailableInsertSizes,
+  type InsertSizes,
+  type NodeRead,
+  type PartsPressureRow,
+} from "./partsPressure";
+
+/** ClickHouse's code for a table that does not exist (a system log the server was started without). */
+const CH_UNKNOWN_TABLE = 60;
+/** Tables the Metrics page lists under parts pressure, worst partition first. */
+const PARTS_PRESSURE_LIMIT = 50;
 
 // ============================================
 // Types for ClickHouse JSON Response
@@ -1704,116 +1724,74 @@ export class ClickHouseService {
   }
 
   /**
-   * Per-table parts pressure for the live (single-connection) view. Surfaces the
-   * insert-vs-merge race behind the "too many parts" failure: live part counts,
-   * the worst partition (compared against parts_to_throw_insert), and a projected
-   * eta_minutes until that partition crosses the threshold (-1 = converging).
-   *
-   * Rates are approximate (NewPart/MergeParts events per minute from
-   * system.part_log). The threshold is the table's effective parts_to_throw_insert
-   * — a per-table SETTINGS override (parsed from create_table_query) when present,
-   * else the server-global default from system.merge_tree_settings, defaulting to
-   * 300 when neither is available. Uses system.parts/merges/part_log/tables
-   * (present on CH 24+); returns [] gracefully if part_log is absent.
+   * Per-table parts pressure for the live (single-connection) view: the worst
+   * partition against the table's effective delay and reject thresholds, the
+   * insert-vs-merge race counted in parts, the state ClickHouse applies to
+   * inserts right now and a projected eta_minutes to the reject threshold
+   * (-1 = not heading there). The SQL is shared with the fleet snapshot
+   * (services/partsPressure.ts). A server without system.part_log, or a login
+   * that may not read it, still gets part counts and thresholds; only the
+   * rates read 0.
    */
-  async getPartsPressure(intervalMinutes: number = 10): Promise<import("../types").PartsPressureRow[]> {
-    try {
-      const window = Math.max(1, Math.min(intervalMinutes, 1440));
+  async getPartsPressure(intervalMinutes: number = 10): Promise<PartsPressureRow[]> {
+    const run = async (withPartLog: boolean): Promise<PartsPressureRow[]> => {
       const result = await this.monitorClient.query({
-        query: `
-          WITH
-            (SELECT toFloat64OrZero(value) FROM system.merge_tree_settings WHERE name = 'parts_to_throw_insert') AS global_threshold_raw,
-            if(global_threshold_raw > 0, global_threshold_raw, 300) AS global_threshold,
-            parts_agg AS (
-              SELECT
-                database,
-                table,
-                sum(part_count) AS active_parts,
-                max(part_count) AS max_parts_in_partition,
-                sum(part_rows) AS rows,
-                sum(part_bytes) AS bytes
-              FROM (
-                SELECT
-                  database,
-                  table,
-                  partition_id,
-                  count() AS part_count,
-                  sum(rows) AS part_rows,
-                  sum(bytes_on_disk) AS part_bytes
-                FROM system.parts
-                WHERE active
-                  AND database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')
-                GROUP BY database, table, partition_id
-              )
-              GROUP BY database, table
-            ),
-            merges_agg AS (
-              SELECT database, table, count() AS merges_running
-              FROM system.merges
-              GROUP BY database, table
-            ),
-            log_agg AS (
-              SELECT
-                database,
-                table,
-                countIf(event_type = 'NewPart') / ${window}.0 AS insert_parts_per_min,
-                countIf(event_type = 'MergeParts') / ${window}.0 AS merge_parts_per_min
-              FROM system.part_log
-              WHERE event_time >= now() - INTERVAL ${window} MINUTE
-              GROUP BY database, table
-            ),
-            settings_agg AS (
-              SELECT
-                database,
-                name AS table,
-                toFloat64OrZero(extract(create_table_query, 'parts_to_throw_insert\\\\s*=\\\\s*(\\\\d+)')) AS table_threshold
-              FROM system.tables
-              WHERE database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')
-            )
-          SELECT
-            p.database AS database,
-            p.table AS table,
-            p.active_parts AS active_parts,
-            p.max_parts_in_partition AS max_parts_in_partition,
-            p.rows AS rows,
-            p.bytes AS bytes,
-            coalesce(m.merges_running, 0) AS merges_running,
-            coalesce(l.insert_parts_per_min, 0) AS insert_parts_per_min,
-            coalesce(l.merge_parts_per_min, 0) AS merge_parts_per_min,
-            if(s.table_threshold > 0, s.table_threshold, global_threshold) AS parts_threshold,
-            (coalesce(l.insert_parts_per_min, 0) - coalesce(l.merge_parts_per_min, 0)) AS net_parts_per_min,
-            if(
-              net_parts_per_min > 0,
-              (parts_threshold - p.max_parts_in_partition) / net_parts_per_min,
-              -1
-            ) AS eta_minutes
-          FROM parts_agg p
-          LEFT JOIN merges_agg m ON p.database = m.database AND p.table = m.table
-          LEFT JOIN log_agg l ON p.database = l.database AND p.table = l.table
-          LEFT JOIN settings_agg s ON p.database = s.database AND p.table = s.table
-          ORDER BY max_parts_in_partition DESC
-          LIMIT 50
-        `,
+        query: buildPartsPressureQuery({ windowMinutes: intervalMinutes, limit: PARTS_PRESSURE_LIMIT, withPartLog }),
         format: "JSON",
       });
-      const response = await result.json() as JsonResponse<Record<string, string | number>>;
-
-      return response.data.map((d) => ({
-        database: String(d.database ?? ""),
-        table: String(d.table ?? ""),
-        active_parts: Number(d.active_parts) || 0,
-        max_parts_in_partition: Number(d.max_parts_in_partition) || 0,
-        rows: Number(d.rows) || 0,
-        bytes: Number(d.bytes) || 0,
-        merges_running: Number(d.merges_running) || 0,
-        insert_parts_per_min: Number(d.insert_parts_per_min) || 0,
-        merge_parts_per_min: Number(d.merge_parts_per_min) || 0,
-        parts_threshold: Number(d.parts_threshold) || 300,
-        net_parts_per_min: Number(d.net_parts_per_min) || 0,
-        eta_minutes: Number(d.eta_minutes),
-      }));
+      const response = await result.json() as JsonResponse<Record<string, unknown>>;
+      return response.data.map(toPartsPressureRow);
+    };
+    try {
+      return await run(true);
+    } catch (error) {
+      const noPartLog = clickhouseErrorCode(error) === CH_UNKNOWN_TABLE || deniedSystemTables(error).includes("part_log");
+      if (!noPartLog) throw this.handleError(error, "Failed to fetch parts pressure metrics");
+    }
+    try {
+      return await run(false);
     } catch (error) {
       throw this.handleError(error, "Failed to fetch parts pressure metrics");
+    }
+  }
+
+  /**
+   * Inserts into one table over the last 24 hours, by rows written, from
+   * system.part_log. The table is passed as query parameters, never spliced
+   * into the text. A server that has no part_log, or a login that may not read
+   * it, gets `available: false` with the reason instead of an error: the page
+   * that shows this has other things to say about the table.
+   */
+  async getInsertSizes(database: string, table: string): Promise<InsertSizes> {
+    try {
+      const result = await this.monitorClient.query({
+        query: buildInsertSizesQuery(),
+        format: "JSON",
+        query_params: { database, table },
+        clickhouse_settings: { max_execution_time: INSERT_SIZE_TIMEOUT_SECONDS },
+      });
+      const response = await result.json() as JsonResponse<Record<string, unknown>>;
+      return toInsertSizes(response.data[0]);
+    } catch (error) {
+      if (clickhouseErrorCode(error) === CH_UNKNOWN_TABLE) return unavailableInsertSizes("part_log_missing");
+      if (isGrantError(error)) return unavailableInsertSizes("part_log_denied");
+      throw this.handleError(error, "Failed to fetch insert sizes");
+    }
+  }
+
+  /**
+   * The node that answers this connection and how many nodes its cluster
+   * lists, for views that read one node only. A login that may not read
+   * system.clusters is told there is one node: the caller then shows nothing.
+   */
+  async getNodeRead(): Promise<NodeRead> {
+    try {
+      const result = await this.monitorClient.query({ query: buildNodeReadQuery(), format: "JSON" });
+      const response = await result.json() as JsonResponse<Record<string, unknown>>;
+      return toNodeRead(response.data[0]);
+    } catch (error) {
+      if (isGrantError(error) || clickhouseErrorCode(error) === CH_UNKNOWN_TABLE) return toNodeRead(undefined);
+      throw this.handleError(error, "Failed to read the node name");
     }
   }
 

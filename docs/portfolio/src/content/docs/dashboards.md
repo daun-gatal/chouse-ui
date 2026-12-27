@@ -198,9 +198,32 @@ The bell on a panel lists its alerts (`alerting:view`). With `alerting:edit` and
 - **Above or below a value**: alert when the **last**, **max**, **min**, **avg** or **sum** of one of the panel's y columns over a window is above or below a value.
 - **Outside the expected range**: alert when the latest complete bucket leaves the panel's [expected range](#compare-and-expected-ranges). While the band is still learning, the alert has no data.
 
+A new alert starts at the lowest threshold the panel draws, with that threshold's severity and **≥**, so the alert fires where the panel changes colour. A panel with no threshold starts at **> 0**; set the value before saving.
+
 Either is checked every few minutes and fires after a number of breaches in a row. It notifies the [notification channels](/docs/alerting/) you pick when it fires, resolves, can't be evaluated, and evaluates again.
 
 An alert runs on the connection that was active when it was created, which must be one the dashboard is assigned to (alerts are checked with no browser open, so they keep their own; a save that would unassign it is refused), with the variable values it was saved with, and with the access of the person who saved it. That access is checked again on every evaluation. If they are deactivated or lose access, the alert goes to **Error** with the reason and notifies once. It never passes silently. Enabled threshold alerts draw their line on the panel's chart, red while firing. **Admin › Alerting** lists every panel alert with its state.
+
+### Recommended alerts
+
+Some [template](#start-a-dashboard) panels recommend an alert. A dashboard that has such a panel shows a strip under its header: *This dashboard has N recommended alerts*, with **Set up alerts**. You see it with `alerting:edit` and edit access to the dashboard, while at least one recommended alert is not set up.
+
+| Template | Panel | Alert | Checked |
+| --- | --- | --- | --- |
+| ClickHouse overview | Max replica delay | Critical when ≥ 300 s for 3 checks in a row | Every minute |
+| Replication | Max replica delay | Critical when ≥ 300 s for 3 checks in a row | Every minute |
+| Replication | Read-only replicas | Critical when ≥ 1 for 3 checks in a row | Every minute |
+| Merges and parts | Most parts in one partition | Warning when ≥ 1,000 for 2 checks in a row | Every 5 minutes |
+
+**Set up alerts** opens a dialog that lists them. Untick any you don't want, pick at least one notification channel (it is required), and create them. What you get are ordinary panel alerts: edit or delete them from the panel's bell like any other.
+
+- A template creates no alert by itself. Nothing notifies anyone until you accept.
+- The value is the panel's own display threshold. If you moved the threshold on the panel, the alert uses your value.
+- A panel counts as set up once it has any alert.
+- The offer follows the panel, not the template: it appears on dashboards made from a template before 3.19 too, and stops for a panel whose SQL you edited, since the threshold may no longer mean the same thing.
+- The **X** dismisses the strip for you on that dashboard, in this browser.
+
+The waiting counts are deliberate. A replica is briefly behind after a restart or a large fetch, and a burst of small inserts crosses 1,000 parts for a few minutes; neither is worth a page.
 
 ## Sharing, pins and export
 

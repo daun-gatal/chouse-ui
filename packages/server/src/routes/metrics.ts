@@ -477,6 +477,48 @@ metrics.get("/parts-pressure", async (c) => {
   });
 });
 
+const insertSizesSchema = z.object({
+  database: z.string().min(1).max(256),
+  table: z.string().min(1).max(256),
+});
+
+/**
+ * GET /metrics/parts-pressure/insert-sizes
+ * Inserts into one table over the last 24 hours, by rows written (from
+ * system.part_log). Answers `available: false` with a reason when the server
+ * has no part_log or the login may not read it.
+ * @param database, table - The table, bound as query parameters
+ */
+metrics.get("/parts-pressure/insert-sizes", zValidator("query", insertSizesSchema), async (c) => {
+  // Same gate as the parts-pressure list this is opened from.
+  await checkMetricsPermission(c.get("rbacUserId"), c.get("rbacPermissions"), c.get("isRbacAdmin"), true);
+
+  const { database, table } = c.req.valid("query");
+  // How a table is written says something about it, so the data access rules decide.
+  if ((await visibleTableRows(c, [{ database, table }])).length === 0) {
+    throw AppError.forbidden(`Access denied to ${database}.${table}`);
+  }
+
+  return c.json({
+    success: true,
+    data: await c.get("service").getInsertSizes(database, table),
+  });
+});
+
+/**
+ * GET /metrics/node
+ * The node that answers this connection and how many nodes its cluster lists.
+ * Monitoring views read the connected node only; this is what lets them say so.
+ */
+metrics.get("/node", async (c) => {
+  await checkMetricsPermission(c.get("rbacUserId"), c.get("rbacPermissions"), c.get("isRbacAdmin"), false);
+
+  return c.json({
+    success: true,
+    data: await c.get("service").getNodeRead(),
+  });
+});
+
 /**
  * POST /metrics/ddl/simulate
  * Read-only impact estimate for an ALTER … UPDATE/DELETE mutation. Parses the

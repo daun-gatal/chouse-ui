@@ -66,6 +66,16 @@ describe("fleetAlerter evaluateNode — parts pressure", () => {
     expect(r?.clearing).toBe(true);
   });
 
+  it("says in the detail what ClickHouse does to inserts now, when the row carries a state", () => {
+    const detail = (over: Partial<Record<string, number | string>>): string | undefined =>
+      evaluateNode({ parts_pressure: [partsRow(over)] }, rules(60)).find((r) => r.ruleKey === "partspressure")?.detail;
+    expect(detail({ state: "rejecting" })).toBe("default.events (240/300 parts, +24.0/min, rejecting inserts now)");
+    expect(detail({ state: "delaying" })).toBe("default.events (240/300 parts, +24.0/min, delaying inserts now)");
+    // A healthy state, or a snapshot from before rows carried one, reads as before.
+    expect(detail({ state: "ok" })).toBe("default.events (240/300 parts, +24.0/min)");
+    expect(detail({})).toBe("default.events (240/300 parts, +24.0/min)");
+  });
+
   it("latches each table independently via instanceId", () => {
     const out = evaluateNode(
       {

@@ -42,7 +42,7 @@ Partition key, ORDER BY and settings are exposed in the create/alter editor — 
 
 ## Preview & sample data
 
-Click a table to sample rows with pagination — bounded, paginated reads rather than full scans. From the preview you can jump into the [SQL editor](/docs/workspace-editor/) or [export](/docs/explorer-export/) the sample.
+Click a table to sample rows with pagination — bounded, paginated reads rather than full scans. From the preview you can jump into the [SQL editor](/docs/workspace-editor/); to get rows out as a file, query the table there and [export](/docs/explorer-export/) the result.
 
 ## Upload
 

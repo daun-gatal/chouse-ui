@@ -2,7 +2,9 @@
  * What a connection's ClickHouse user is missing for each CHouse UI feature,
  * with the GRANT statements that fix it. Shown after Test connection, and in
  * place of the save when the server refused it (PRIVILEGES_MISSING). Only
- * required features block a save; optional ones only warn (ADR 0031).
+ * required features block a save; optional ones only warn (ADR 0031), and say
+ * what a person cannot do without them. A shared login also gets a note when
+ * its profile is read-only, and a script for a role that can only read.
  *
  * On a connection kind other than a shared login (`report.kind`, ADR 0033) the
  * checked privileges are the system role's, and features that depend on each
@@ -188,6 +190,16 @@ function FeatureRow({ feature, byKind, open, onToggle }: FeatureRowProps): React
       </button>
       {open && (
         <div className="flex flex-col gap-2 border-t border-ink-500 bg-ink-200 py-2 pl-9 pr-3">
+          {warning && feature.withoutIt && feature.withoutIt.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <p className="text-[11px] leading-[1.5] text-paper-faint">You can save without it. Until it is granted, this won't work:</p>
+              <ul className="flex list-disc flex-col gap-0.5 pl-4 text-[11px] leading-[1.5] text-paper-muted">
+                {feature.withoutIt.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {feature.grants.length > 0 && (
             <div className="flex items-start justify-between gap-2">
               <pre className="min-w-0 whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.6] text-paper">{feature.grants.join("\n")}</pre>
@@ -250,7 +262,7 @@ function OtherDatabasesRow({ other, username, database, open, onToggle }: {
       {open && (
         <div className="flex flex-col gap-2 border-t border-ink-500 bg-ink-200 py-2 pl-9 pr-3">
           <p className="text-[11px] leading-[1.5] text-paper-faint">
-            Data editing is only required on the default database ({database}). If people should query or change tables in others, grant {username} the same there.
+            Data editing is only checked on the default database ({database}). If people should query or change tables in others, grant {username} the same there.
           </p>
           <ul className="flex flex-col gap-1">
             {other.databases.map((db) => (
@@ -268,6 +280,47 @@ function OtherDatabasesRow({ other, username, database, open, onToggle }: {
               <CopyButton text={other.grantScript} label="Copy" />
             </div>
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Information only: the login's profile is read-only, which no grant changes. */
+function ProfileNoteRow({ note }: { note: string }): ReactElement {
+  return (
+    <div className="flex items-start gap-2.5 px-3 py-2">
+      <Info className="mt-[3px] h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden />
+      <span className="flex min-w-0 flex-1 flex-col text-left">
+        <span className="flex flex-wrap items-center gap-x-1.5 text-[13px] font-medium text-paper">
+          Read-only profile
+          <span className="font-mono text-[10px] font-normal uppercase tracking-[0.1em] text-paper-faint">Info</span>
+        </span>
+        <span className="break-words text-[11px] leading-[1.45] text-paper-faint">{note}</span>
+      </span>
+    </div>
+  );
+}
+
+/** Information only: a script for a role that holds just what saving requires. */
+function ReadOnlyRoleRow({ script, open, onToggle }: { script: string; open: boolean; onToggle: () => void }): ReactElement {
+  return (
+    <div>
+      <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-center gap-2.5 px-3 py-2 hover:bg-ink-200">
+        <Info className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden />
+        <span className="flex min-w-0 flex-1 flex-col text-left">
+          <span className="flex flex-wrap items-center gap-x-1.5 text-[13px] font-medium text-paper">
+            Read-only role
+            <span className="font-mono text-[10px] font-normal uppercase tracking-[0.1em] text-paper-faint">Info</span>
+          </span>
+          <span className="break-words text-[11px] leading-[1.45] text-paper-faint">A script for a role that can read and change nothing: the least a shared login needs to be saved.</span>
+        </span>
+        {open ? <ChevronUp className="h-3.5 w-3.5 shrink-0 text-paper-dim" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-paper-dim" aria-hidden />}
+      </button>
+      {open && (
+        <div className="flex items-start justify-between gap-2 border-t border-ink-500 bg-ink-200 py-2 pl-9 pr-3">
+          <pre className="min-w-0 whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.6] text-paper">{script}</pre>
+          <CopyButton text={script} label="Copy" />
         </div>
       )}
     </div>
@@ -339,6 +392,10 @@ export function PrivilegeReport({ report, blocked, isEditing, version, latencyMs
             open={open.has("other_databases")}
             onToggle={() => toggle("other_databases")}
           />
+        )}
+        {report.profileNote && <ProfileNoteRow note={report.profileNote} />}
+        {report.readOnlyRoleScript && (
+          <ReadOnlyRoleRow script={report.readOnlyRoleScript} open={open.has("read_only_role")} onToggle={() => toggle("read_only_role")} />
         )}
       </div>
 

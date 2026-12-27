@@ -69,6 +69,37 @@ describe("Dashboards page", () => {
     expect(screen.queryByRole("combobox", { name: "Connection" })).toBeNull();
   });
 
+  it("offers the recommended alerts of a template dashboard above its panels, until each panel has one", async () => {
+    const recommended = {
+      panelId: "p1", panelTitle: "Consumer lag", templateId: "kafka", name: "Consumer lag alert", severity: "warning",
+      config: { kind: "threshold", column: "lag", reduce: "last", op: ">=", value: 1000, forEvaluations: 3, everyMinutes: 1, range: "15m" },
+    };
+    let alerts: Array<Record<string, unknown>> = [];
+    server.use(http.get("/api/dashboards/d1/alerts", () => ok(alerts)));
+    setup("/dashboards/d1", { recommendedAlerts: [recommended] });
+
+    const banner = await screen.findByTestId("recommended-alerts");
+    expect(banner.textContent).toContain("This dashboard has 1 recommended alert. It is not set up.");
+    const panel = await screen.findByTestId("stat-value");
+    expect(banner.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    cleanup();
+    alerts = [{
+      id: "a1", dashboardId: "d1", panelId: "p1", ownerId: "u1", createdAt: 0, updatedAt: 0, status: null,
+      name: recommended.name, severity: recommended.severity, connectionId: "c1", channelIds: ["ch1"], enabled: true,
+      config: { ...recommended.config, values: {} },
+    }];
+    setup("/dashboards/d1", { recommendedAlerts: [recommended] });
+    await screen.findByTestId("stat-value");
+    await waitFor(() => expect(screen.queryByTestId("recommended-alerts")).toBeNull());
+  });
+
+  it("offers no alerts on a dashboard that recommends none", async () => {
+    setup();
+    await screen.findByTestId("stat-value");
+    expect(screen.queryByTestId("recommended-alerts")).toBeNull();
+  });
+
   it("follows the dock's connection and asks for one when there is none", async () => {
     setup();
     await waitFor(() => expect(runPanel).toHaveBeenCalledTimes(1));

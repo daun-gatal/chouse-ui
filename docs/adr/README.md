@@ -45,21 +45,22 @@ We use a lightweight [MADR](https://adr.github.io/madr/)-style template:
 | [0018](0018-cli-1-0.md) | CLI 1.0: One Tool for People and Scripts | Accepted |
 | [0019](0019-deepagents-managed-in-the-ui.md) | DeepAgents Managed in the UI: Agent Registry for Every AI Feature, Multi-Agent Chat, Read-Only CHouse Management Agent | Accepted |
 | [0020](0020-ai-usage-and-data-egress-tracking.md) | AI Usage and Data Egress Tracking for CHouse's Own AI Agents | Accepted |
-| [0021](0021-custom-dashboards.md) | Custom Dashboards and AI-Drafted Dashboards | Proposed (amended by 0033) |
-| [0022](0022-ai-guardrails.md) | AI Guardrails for CHouse's Own Agents and MCP | Proposed |
-| [0023](0023-dashboards-v2.md) | Dashboards v2: Canvas, Intent-Based AI Layout, Context, Baselines and Production Features | Proposed |
+| [0021](0021-custom-dashboards.md) | Custom Dashboards and AI-Drafted Dashboards | Accepted (amended by 0033) |
+| [0022](0022-ai-guardrails.md) | AI Guardrails for CHouse's Own Agents and MCP | Accepted |
+| [0023](0023-dashboards-v2.md) | Dashboards v2: Canvas, Intent-Based AI Layout, Context, Baselines and Production Features | Accepted |
 | [0024](0024-ai-platform-v2.md) | AI Platform v2: Durable Streaming Runs, Approved Actions, Memory, Auto-triage, Analysis Sandbox and Agent Evals | Accepted |
 | [0025](0025-ai-write-tiers-assistant-v3-chobi.md) | AI Write Tiers, CHouse Assistant v3 and Chobi | Accepted |
 | [0026](0026-shared-notify-layer-chat-actions.md) | Shared Notify Layer, Chat Apps and Actions from Chat | Accepted |
-| [0027](0027-connection-privilege-check.md) | Save a Connection Only When Its ClickHouse User Has Every Privilege | Accepted (amended by 0031, 0033, 0034) |
+| [0027](0027-connection-privilege-check.md) | Save a Connection Only When Its ClickHouse User Has Every Privilege | Accepted (amended by 0031, 0033, 0034, 0036) |
 | [0028](0028-mcp-oauth.md) | Sign In to MCP with OAuth | Accepted |
 | [0029](0029-upgrade-check.md) | Upgrade Check: What a ClickHouse Upgrade Changes for Your Workload | Accepted |
 | [0030](0030-clickhouse-parses-sql-access-checks.md) | ClickHouse Parses the SQL That Data Access Rules Check | Accepted (amended by 0033) |
-| [0031](0031-optional-clickhouse-access-admin.md) | ClickHouse Access Admin Is Optional When Saving a Connection | Accepted (amended by 0033) |
-| [0032](0032-codespaces-lab.md) | A Private Lab in the Visitor's Own GitHub Codespace | Accepted |
+| [0031](0031-optional-clickhouse-access-admin.md) | ClickHouse Access Admin Is Optional When Saving a Connection | Accepted (amended by 0033, 0036) |
+| [0032](0032-codespaces-lab.md) | A Private Lab in the Visitor's Own GitHub Codespace | Accepted (amended by 0036) |
 | [0033](0033-every-statement-gets-a-clickhouse-identity.md) | Every Statement Gets a ClickHouse Identity: One Executor, an Optional Role Ceiling, and Personal Connections | Accepted (amended by 0034) |
 | [0034](0034-one-home-for-the-clickhouse-login.md) | One Home for a Connection's ClickHouse Login, and Any Kind at Creation | Accepted |
 | [0035](0035-orca-lead-bot.md) | One Orca Bot Leads Work on Issues | Accepted |
+| [0036](0036-finish-and-connect.md) | Finish and Connect: Explain Operations on the Screens That Already Exist | Accepted |
 
 ## Conventions
 

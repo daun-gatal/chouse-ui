@@ -20,6 +20,7 @@ import { useChartColors } from "@/hooks/useChartColors";
 import { explorerPath } from "@/lib/explorerPath";
 import { RBAC_PERMISSIONS, useRbacStore } from "@/stores";
 import { toast } from "sonner";
+import { filterShareLabel, keyPill } from "./datasetFilters";
 import { useDataset, useDatasets, usePinCriticality } from "./hooks";
 import { columnDrift, CRITICALITY_ORDER, formatAgo, formatBytes, formatCount, formatDuration, formatPercent, humanize, relativeChange, TRUST_TONE } from "./lib";
 import { dataPaths } from "./paths";
@@ -185,12 +186,16 @@ function DatasetPage({ database, table }: { database: string; table: string }): 
             <>
               <p className={`${OBS_LABEL} mt-4`}>Most-filtered columns</p>
               <ul className="mt-2 divide-y divide-ink-500/60">
-                {data.filters.map((f) => (
-                  <li key={f.column} className="flex items-center justify-between gap-3 py-2">
-                    <Mono className="text-paper">{f.column} · {formatPercent(f.share)} of reads</Mono>
-                    <StatusPill tone={f.inSortingKey ? "ok" : "warn"} dot={false}>{f.inSortingKey ? "in ORDER BY" : "not in key"}</StatusPill>
-                  </li>
-                ))}
+                {data.filters.map((f) => {
+                  const pill = keyPill(f);
+                  return (
+                    <li key={f.column} className="flex items-center justify-between gap-3 py-2">
+                      <Mono className="text-paper">{filterShareLabel(f)}</Mono>
+                      {/* Column and expression names are case-sensitive, so this pill keeps their case. */}
+                      <StatusPill tone={pill.tone} dot={false} className="normal-case">{pill.text}</StatusPill>
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}

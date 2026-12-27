@@ -28,17 +28,15 @@ export interface Release {
 }
 
 export const RELEASE: Release = {
-  version: "3.18",
+  version: "3.19",
   kind: "minor",
-  summary: "Every statement CHouse UI sends to ClickHouse now says which account it is for, reads are sent read-only, and EXECUTE AS is refused for everyone.",
+  summary: "Parts pressure, Mutations and Fleet now say why and what to do, and a ClickHouse login that can only read can be a connection.",
   highlights: [
-    { label: "Who a statement runs as", href: "/docs/security/#who-a-statement-runs-as" },
-    { label: "Reads are sent read-only", href: "/docs/security/#reads-are-sent-read-only" },
-    { label: "System tables that need a permission", href: "/docs/data-access-rules/#system-tables-that-show-other-peoples-work" },
-    { label: "Role ceiling for connections", href: "/docs/connection-identity/" },
-    { label: "Personal connections", href: "/docs/personal-connections/" },
-    { label: "Who a job runs as", href: "/docs/scheduled-queries/#who-a-job-runs-as" },
-    { label: "Killing queries", href: "/docs/monitoring-live-queries/#killing-queries" },
+    { label: "Parts pressure, corrected and explained", href: "/docs/monitoring-metrics/#parts-pressure" },
+    { label: "Stuck mutations, grouped", href: "/docs/monitoring-cluster-activity/#mutations-stuck-behind-one-part" },
+    { label: "Needs attention on Fleet", href: "/docs/fleet/#needs-attention" },
+    { label: "A login that can only read", href: "/docs/connections/#a-login-that-can-only-read" },
+    { label: "Download the whole result", href: "/docs/explorer-export/" },
   ],
 };
 

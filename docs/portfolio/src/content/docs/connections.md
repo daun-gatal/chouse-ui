@@ -36,9 +36,19 @@ A new connection is invisible to non-admins until a [data access policy](/docs/d
 
 **Test connection** checks the connection's ClickHouse user against what every feature needs — the explorer and editor, monitoring, Data Health, killing queries, changing tables in the default database, and ClickHouse users and roles — and lists each feature as granted or missing. **Create** and **Update** run the same check on the server, and save only when every required feature is granted.
 
+On a shared login, the required features are the reading ones: the explorer and editor, monitoring and fleet, and Data Health and observability. A ClickHouse user that can only read can therefore be saved. See [a login that can only read](#a-login-that-can-only-read).
+
 When a required feature is missing, the dialog says **Can't create this connection yet** (or **Can't save these changes yet**), opens each failing feature with its `GRANT` statements and a **Copy** button, and highlights the username. **Copy all grants** (**Copy required grants** when an optional feature is missing too) copies the script for the required features. Run it as a ClickHouse admin — or grant it to a role the user has — and press **Check again**; once every required feature passes, save.
 
-**ClickHouse access admin** (`CREATE USER`, `ALTER USER`, `DROP USER`, `CREATE ROLE`, `ALTER ROLE`, `DROP ROLE`, `ROLE ADMIN` and reading `system.users`, `system.roles`, `system.grants`, `system.role_grants`) is **optional**: those grants let the user create other users, so you may not want to give them to CHouse UI. Without them the feature is marked *Optional* in amber, the connection saves with a warning, and only [ClickHouse users & roles](/docs/clickhouse-users-roles/) won't work until you grant them.
+Three features are **optional** on a shared login. Each is marked *Optional* in amber when it is missing, the connection saves with a warning, and the report lists under *You can save without it. Until it is granted, this won't work* what people lose:
+
+| Optional feature | Grants | Without it |
+| --- | --- | --- |
+| **Query control** | `KILL QUERY` | Stopping a query that another ClickHouse user started. A login can always stop its own statements, which on a shared login is everything CHouse UI sent |
+| **Data editing** | `CREATE TABLE`, `INSERT`, `ALTER TABLE`, `DROP TABLE` on the default database | Creating, altering and dropping tables and databases, importing files, statements that change data or schema in the SQL editor, scheduled queries that write to a table, and AI or MCP changes to data |
+| **ClickHouse access admin** | `CREATE USER`, `ALTER USER`, `DROP USER`, `CREATE ROLE`, `ALTER ROLE`, `DROP ROLE`, `ROLE ADMIN` and reading `system.users`, `system.roles`, `system.grants`, `system.role_grants` | [ClickHouse users & roles](/docs/clickhouse-users-roles/) and the AI and MCP tools that list or change them. These grants let the user create other users, so you may not want to give them to CHouse UI |
+
+A feature that needs a missing grant fails when someone uses it, with a permission error that names the grant ClickHouse asked for. On a [role-ceiling](/docs/connection-identity/) or [personal](/docs/personal-connections/) connection **Query control** stays required.
 
 ![A connection that can't be saved yet, with the grants to run](/docs/img/app/admin-connection-privileges.jpg "The ClickHouse user is missing required privileges: each failing feature lists its GRANT statements, and the optional ClickHouse access admin is marked in amber")
 
@@ -50,6 +60,33 @@ When a required feature is missing, the dialog says **Can't create this connecti
 - Existing connections keep working. **Test** on a row of the list warns when the user is missing something, optional features included.
 
 The full list, how the check works and a script for a user that has everything are on [ClickHouse privileges](/docs/connection-privileges/).
+
+### A login that can only read
+
+Some teams give a UI a ClickHouse user that reads and changes nothing. Such a user can be a shared-login connection:
+
+1. On **Test connection**, open **Read-only role** in the report and copy the script. It creates a role with `SELECT ON system.*` and `SHOW ON *.*`, grants it to the connection's user, and has a commented line for each database people should query.
+2. Run it as a ClickHouse admin, press **Check again**, and save. The warning names the optional features that are off.
+
+People can then browse, monitor and run `SELECT`; a statement that changes data is refused by ClickHouse. What those grants let everyone on the connection see (other users' query text in `system.query_log`, for one) is covered in [Least-privilege grants for a monitoring login](/docs/guide-monitoring-login-grants/).
+
+If the user's settings profile is itself read-only, the report says so under **Read-only profile**:
+
+- **`readonly = 2`** works as usual. ClickHouse refuses every write, whatever is granted.
+- **`readonly = 1`** works with limits. ClickHouse refuses any setting sent with a request, so CHouse UI sends this login's requests without settings and does itself what it can. Prefer `readonly = 2` where you can.
+
+| On a `readonly = 1` login | What happens |
+| --- | --- |
+| Who ran a statement | Still known: it is read from the query id, which is not a setting. `log_comment` is not sent, so the statement log has no CHouse tags (source, dashboard, agent) for this login |
+| HTTP parameters (`default_format`, `wait_end_of_query`, session parameters) | Still sent: ClickHouse reads these in the HTTP layer rather than as settings, so SQL access checks (`EXPLAIN AST` via `default_format`) and format selection keep working |
+| Time limit (`max_execution_time`) | Kept by CHouse UI: a statement that passes it is stopped (`KILL QUERY`) with a message that says so. It covers the wait for the answer, not the reading of a result that is already arriving |
+| Result rows and size (`max_result_rows`, `max_result_bytes`, `result_overflow_mode`) | Kept by CHouse UI: it reads the result a row at a time, stops at the cap and stops the statement. The editor's row limit, the 10,000-row / 10 MB default of CHouse's own reads and a dashboard panel's limit all hold. Size is counted on the response text, so it can differ a little from ClickHouse's own count |
+| How much a statement may read (`max_rows_to_read`, `max_bytes_to_read`, `read_overflow_mode`) | **Not applied.** A dashboard panel's 20 GiB read limit, a scheduled query's row-read limit and the row sample behind an AI table description are not enforced; such a statement runs until its time limit |
+| Memory and priority (`max_memory_usage`, `priority`) | **Not applied** (scheduled queries send them) |
+| Rows read and bytes read shown after a query | May read 0 or less than the true figure: the result is read as a stream of rows, which carries no totals, and ClickHouse writes its summary header before the statement has finished |
+| Writes | Refused by ClickHouse, with the read-only message |
+
+To get the limits CHouse UI can't apply, set them in the login's own settings profile in ClickHouse (`max_rows_to_read`, `max_bytes_to_read`, `max_memory_usage`), or use `readonly = 2`. A [personal connection](/docs/personal-connections/) does not support a `readonly = 1` login.
 
 ## Collection schedule
 

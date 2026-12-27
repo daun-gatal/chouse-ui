@@ -1,6 +1,6 @@
 # chouse-ui
 
-![Version: 2.1.6](https://img.shields.io/badge/Version-2.1.6-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 3.18.3](https://img.shields.io/badge/AppVersion-3.18.3-informational?style=flat-square)
+![Version: 2.2.0](https://img.shields.io/badge/Version-2.2.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 3.18.3](https://img.shields.io/badge/AppVersion-3.18.3-informational?style=flat-square)
 
 A modern web interface for ClickHouse with built-in RBAC, fleet monitoring, scheduled queries, data health checks, and an AI SRE.
 
@@ -125,6 +125,13 @@ settings are optional chart values (`observability.*`, `remediation.*`,
 approvals need `slack.signingSecret` and `slack.botToken`, or
 `slack.existingSecret` with `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN` keys.
 
+To forward audit events with your log shipper, set `audit.logStdout: true`
+(`AUDIT_LOG_STDOUT`): every audit event is also written to stdout as one JSON
+line with `"audit": true`, at `info` whatever the log level is. The RBAC
+database stays the record. The line leaves out the actor's email address and
+IP address unless `audit.logStdoutPii: true` (`AUDIT_LOG_STDOUT_PII`), and
+string literals inside statement text are written as `'?'`.
+
 > **Deprecated:** `FLEET_POLLER_ENABLED` and `config.fleet.poller_enabled` are
 > still accepted but ignored — fleet collection is always on. They will be
 > removed in a future major release.
@@ -168,6 +175,8 @@ Kubernetes: `>=1.25.0-0`
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | affinity | object | `{}` | Affinity for all pods. |
+| audit.logStdout | bool | `false` | Also write every audit event to stdout as one JSON line with `"audit": true` (`AUDIT_LOG_STDOUT`, app default false), so a log shipper can forward audit events. Lines are written at `info` whatever the log level is; the RBAC database stays the record. Do not also set `audit.log_stdout` under `config:`. |
+| audit.logStdoutPii | bool | `false` | With `audit.logStdout`, also put the actor's email address and IP address on each audit line (`AUDIT_LOG_STDOUT_PII`, app default false: both fields are `null`). The account id and username are always there. Do not also set `audit.log_stdout_pii` under `config:`. |
 | autoscaling.enabled | bool | `false` | Horizontal pod autoscaling for the web pods. Requires `database.type: postgres` (render fails on sqlite). Implies `CHOUSE_HA=true` regardless of `replicaCount`. |
 | autoscaling.maxReplicas | int | `5` |  |
 | autoscaling.minReplicas | int | `2` |  |

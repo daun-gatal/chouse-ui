@@ -1,10 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ChouseApi, LAB_SERVERS, LabError, chooseAi, readConfig } from "./lib";
 import type { FetchLike } from "./lib";
 import { runSeed } from "./seed";
-import { SAVED_QUERIES, SHOWCASE_STEPS, TEAM, shopDashboard } from "./showcase";
-import { checkConnections, checkQueryThroughApi, checkServerVersions, checkSlowQuery, runSmoke } from "./smoke";
+import { SCENARIO_STEPS, STUCK_MUTATIONS, alertSinkPassword, alertSinkUrl } from "./scenarios";
+import { ALERT_CHANNEL, SAVED_QUERIES, SHOWCASE_STEPS, TEAM, shopDashboard } from "./showcase";
+import { checkConnections, checkQueryThroughApi, checkScenarios, checkServerVersions, checkSlowQuery, runSmoke } from "./smoke";
 
 const ENV = {
   LAB_ADMIN_PASSWORD: "Lab-0123abcd-Ch1!",
@@ -46,6 +49,12 @@ class FakeLab {
   sql: string[] = [];
   /** Hosts that have received a sample-data insert, in order. */
   insertHosts: string[] = [];
+  /** Tables, users and queued mutations created on each ClickHouse host, as "host/name". */
+  created = new Set<string>();
+  mutations: string[] = [];
+  /** Parts in the fullest partition of shop.page_events, as the smoke check reads it. */
+  pageEventParts = 95;
+  clickhouseDown = false;
   /** Showcase collections, keyed by API path. */
   store = new Map<string, Array<Record<string, unknown>>>();
   rolePolicies = new Map<string, string[]>([["role-analyst", ["policy-system"]]]);
@@ -91,7 +100,16 @@ class FakeLab {
 
   private clickhouse(sql: string, host: string): Response {
     this.sql.push(sql);
+    if (this.clickhouseDown && /page_events|returns|lab_readonly|alert_sink/.test(sql)) return new Response("Code: 241. Memory limit exceeded", { status: 500 });
     const rows = this.rowsFor(host);
+    const object = /^CREATE (?:TABLE|USER) IF NOT EXISTS (\S+)/.exec(sql);
+    if (object) this.created.add(`${host}/${object[1]}`);
+    const exists = /^SELECT count\(\) FROM system\.(?:tables WHERE database = '(\w+)' AND name = '(\w+)'|users WHERE name = '(\w+)')$/.exec(sql);
+    if (exists) return new Response(`${this.created.has(`${host}/${exists[3] ?? `${exists[1]}.${exists[2]}`}`) ? 1 : 0}\n`);
+    if (/^ALTER TABLE shop\.returns (UPDATE|DELETE)/.test(sql)) this.mutations.push(sql);
+    if (sql.startsWith("SELECT count(), uniqExact(latest_failed_part)")) return new Response(`${this.mutations.length}\t1\n`);
+    if (sql.startsWith("SELECT count() FROM system.mutations")) return new Response(`${this.mutations.length}\n`);
+    if (sql.startsWith("SELECT max(parts)")) return new Response(`${this.pageEventParts}\n`);
     const count = /^SELECT count\(\) FROM (\S+)$/.exec(sql);
     if (count) return new Response(`${rows.get(count[1]) ?? 0}\n`);
     if (sql.includes("system.query_log")) return new Response(`${this.slowQueries}\n`);
@@ -185,12 +203,18 @@ class FakeLab {
     }
     const instantiate = /^\/api\/dashboards\/templates\/(.+)\/instantiate$/.exec(path);
     if (instantiate) {
-      const titles: Record<string, string> = { "clickhouse-overview": "ClickHouse overview", "query-latency": "Query latency", "disk-and-tables": "Disk and tables" };
+      const titles: Record<string, string> = {
+        "clickhouse-overview": "ClickHouse overview",
+        "query-latency": "Query latency",
+        "disk-and-tables": "Disk and tables",
+        "merges-and-parts": "Merges and parts",
+        replication: "Replication",
+      };
       this.list("/api/dashboards").push({ title: titles[instantiate[1]], ...record(body) });
       return json({}, 201);
     }
     if (/^\/api\/scheduled-queries\/.+\/run$/.test(path)) return json({});
-    const collections = ["/api/rbac/data-access-policies", "/api/saved-queries", "/api/dashboards", "/api/alerting/rules", "/api/scheduled-queries", "/api/data-health"];
+    const collections = ["/api/rbac/data-access-policies", "/api/saved-queries", "/api/dashboards", "/api/alerting/channels", "/api/alerting/rules", "/api/scheduled-queries", "/api/data-health"];
     if (collections.includes(path)) {
       if (method === "GET") {
         if (path === "/api/scheduled-queries") return json({ jobs: this.list(path) });
@@ -340,6 +364,93 @@ describe("runSeed", () => {
   });
 });
 
+describe("scenarios", () => {
+  it("prepares every scenario on a fresh lab, on the servers they belong to", async () => {
+    const lab = new FakeLab();
+    const report = await runSeed(ENV, lab.fetch, 0);
+
+    expect(report.steps.filter((s) => SCENARIO_STEPS.some((name) => name === s.step)).map((s) => s.ok)).toEqual([true, true, true, true]);
+    const sampleTable = /\/(shop\.(orders_raw|customers)|analytics\.orders_daily|finance\.payouts)$/;
+    expect([...lab.created].filter((name) => !sampleTable.test(name)).sort()).toEqual([
+      "clickhouse-26-3/lab_readonly",
+      "clickhouse-26-5/lab.alert_sink",
+      "clickhouse-26-5/lab_alert_sink",
+      "clickhouse-26-5/page_tracker",
+      "clickhouse-26-5/shop.page_events",
+      "clickhouse-26-5/shop.returns",
+    ]);
+    expect(lab.mutations).toEqual([...STUCK_MUTATIONS]);
+    expect(lab.rows.get("shop.returns")).toBe(3000);
+    expect(lab.sql.filter((s) => s.startsWith("GRANT")).sort()).toEqual([
+      "GRANT INSERT ON lab.alert_sink TO lab_alert_sink",
+      "GRANT INSERT ON shop.page_events TO page_tracker",
+      "GRANT SELECT ON analytics.* TO lab_readonly",
+      "GRANT SELECT ON shop.* TO lab_readonly",
+      "GRANT SELECT ON system.* TO lab_readonly",
+      "GRANT SHOW ON *.* TO lab_readonly",
+    ]);
+  });
+
+  it("reports every scenario as already present the second time and queues no mutation again", async () => {
+    const lab = new FakeLab();
+    await runSeed(ENV, lab.fetch, 0);
+
+    const again = await runSeed(ENV, lab.fetch, 0);
+
+    const scenarios = again.steps.filter((s) => SCENARIO_STEPS.some((name) => name === s.step));
+    expect(scenarios.map((s) => s.ok && s.detail.includes("already"))).toEqual([true, true, true, true]);
+    expect(lab.mutations).toHaveLength(STUCK_MUTATIONS.length);
+  });
+
+  it("does not queue the mutations again after the visitor resolved them", async () => {
+    const lab = new FakeLab();
+    await runSeed(ENV, lab.fetch, 0);
+    // Killing the first mutation lets the other two finish; their rows stay in system.mutations.
+    lab.mutations = lab.mutations.slice(1);
+
+    await runSeed(ENV, lab.fetch, 0);
+
+    expect(lab.mutations).toHaveLength(STUCK_MUTATIONS.length - 1);
+  });
+
+  it("warns but keeps the lab usable when a scenario can't be prepared", async () => {
+    const lab = new FakeLab();
+    lab.clickhouseDown = true;
+    const report = await runSeed(ENV, lab.fetch, 0);
+
+    expect(report.ok).toBe(true);
+    expect(report.steps.filter((s) => !s.ok).map((s) => s.step)).toEqual([...SCENARIO_STEPS]);
+  });
+
+  it("gives the alert sink its own password, never the lab's ClickHouse password", async () => {
+    const cfg = readConfig(ENV);
+    const password = await alertSinkPassword(cfg);
+    const url = new URL(await alertSinkUrl(cfg));
+
+    expect(password).toMatch(/^[0-9a-f]{32}$/);
+    expect(password).not.toContain(cfg.clickhousePassword);
+    expect(await alertSinkPassword({ ...cfg, clickhousePassword: "another" })).not.toBe(password);
+    expect(url.host).toBe("clickhouse-26-5:8123");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ user: "lab_alert_sink", password, query: "INSERT INTO lab.alert_sink (payload) FORMAT JSONAsString" });
+
+    const lab = new FakeLab();
+    await runSeed(ENV, lab.fetch, 0);
+    expect(lab.sql).toContain(`CREATE USER IF NOT EXISTS lab_alert_sink IDENTIFIED WITH sha256_password BY '${password}'`);
+  });
+
+  it("derives it from a password that is never a default: up.sh writes 128 random bits and nothing starts without them", () => {
+    // The digest in the webhook URL has no salt, which is safe only while this holds.
+    const upSh = readFileSync(join(__dirname, "..", "up.sh"), "utf8");
+    const compose = readFileSync(join(__dirname, "..", "compose.yml"), "utf8");
+    expect(upSh).toContain('echo "CLICKHOUSE_PASSWORD=$(rand_hex 16)"');
+    expect(upSh).toContain('head -c "$1" /dev/urandom');
+    const declared = compose.split("\n").filter((line) => /^\s*CLICKHOUSE_PASSWORD:/.test(line));
+    expect(declared.length).toBeGreaterThan(0);
+    for (const line of declared) expect(line).toContain("${CLICKHOUSE_PASSWORD:?run up.sh to generate the lab secrets}");
+    expect(() => readConfig({ LAB_ADMIN_PASSWORD: "p", CLICKHOUSE_PASSWORD: "" })).toThrow(/CLICKHOUSE_PASSWORD/);
+  });
+});
+
 describe("smoke checks", () => {
   async function seeded(): Promise<{ lab: FakeLab; api: ChouseApi }> {
     const lab = new FakeLab();
@@ -392,6 +503,20 @@ describe("smoke checks", () => {
     expect(report.checks.find((c) => c.step === "analyst boundary")).toMatchObject({ ok: false, detail: expect.stringMatching(/maya could read/) });
   });
 
+  it("fails when the mutations are not stuck on one part", async () => {
+    const { lab } = await seeded();
+    lab.mutations = [];
+    await expect(checkScenarios(readConfig(ENV), lab.fetch, 0, 0)).rejects.toThrow(/expected 3 unfinished mutations/);
+  });
+
+  it("fails when the tiny-batch table is not being delayed, or is being rejected", async () => {
+    const { lab } = await seeded();
+    lab.pageEventParts = 12;
+    await expect(checkScenarios(readConfig(ENV), lab.fetch, 0, 0)).rejects.toThrow(/stayed at 12 parts/);
+    lab.pageEventParts = 400;
+    await expect(checkScenarios(readConfig(ENV), lab.fetch, 0, 0)).rejects.toThrow(/inserts are being rejected/);
+  });
+
   it("gives up waiting for the slow query after the deadline", async () => {
     const lab = new FakeLab();
     lab.slowQueries = 0;
@@ -425,8 +550,9 @@ describe("showcase", () => {
     expect(lab.list("/api/rbac/users")[0]).toMatchObject({ password: ENV.LAB_ADMIN_PASSWORD, roleIds: ["role-analyst"] });
     expect(lab.list("/api/saved-queries")).toHaveLength(SAVED_QUERIES.length);
     expect(lab.list("/api/saved-queries")[0]).toMatchObject({ connectionId: "conn-1", isPublic: true });
-    expect(lab.list("/api/dashboards").map((d) => d.title)).toEqual(["ClickHouse overview", "Query latency", "Disk and tables", "Shop sales"]);
-    expect(lab.list("/api/alerting/rules")).toEqual([expect.objectContaining({ sourceType: "fleet_threshold", enabled: true })]);
+    expect(lab.list("/api/dashboards").map((d) => d.title)).toEqual(["ClickHouse overview", "Query latency", "Disk and tables", "Merges and parts", "Replication", "Shop sales"]);
+    expect(lab.list("/api/alerting/channels")).toEqual([expect.objectContaining({ name: ALERT_CHANNEL, type: "webhook", config: { url: await alertSinkUrl(readConfig(ENV)) } })]);
+    expect(lab.list("/api/alerting/rules")).toEqual([expect.objectContaining({ sourceType: "fleet_threshold", enabled: true, channelIds: ["channels-1"] })]);
     expect(lab.list("/api/scheduled-queries")).toHaveLength(1);
     expect(lab.list("/api/data-health").map((p) => p.name)).toEqual(["Orders keep arriving", "Shop orders are in EUR"]);
     expect([...lab.curated.keys()]).toEqual(["shop.orders_raw", "shop.customers", "analytics.orders_daily"]);

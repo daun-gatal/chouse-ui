@@ -18,7 +18,7 @@ screenshot: monitoring-capacity
 | **Top growth** | The fastest-growing tables |
 | **Codec & TTL advisor** | Where a better codec or a TTL would save the most |
 | **Codec trials** | Results of codec measurements you ran |
-| **Cost by consumer · 30d** | Bytes read and CPU per consumer, priced at your rates (needs `cost:view`) |
+| **Cost by consumer · 30d** | Bytes read and CPU time per consumer over 30 days, priced at your rates (needs `cost:view`). The 20 consumers that read the most |
 
 Tables that are still written but never read are listed on [Data › Coverage](/docs/data-coverage/#cold-data) as cold data.
 
@@ -30,4 +30,14 @@ When the saving is worth it, apply the codec as a [fix](/docs/data-incidents/#fi
 
 ## Cost rates
 
-Costs are estimates: TiB read × your rate plus CPU-hours × your rate. Set the **Currency**, **Per TiB read** and **Per CPU-hour** rates under **Cost rates** (needs `settings:update`).
+Costs are estimates. For each consumer:
+
+```
+cost = TiB read × Per TiB read + CPU-hours × Per CPU-hour
+```
+
+Set the **Currency**, **Per TiB read** and **Per CPU-hour** rates under **Cost rates** (needs `settings:update`).
+
+- **Bytes and CPU time come from `system.query_log`**, for finished `SELECT` queries: `read_bytes`, and the CPU time ClickHouse counted for the query.
+- **A query is counted once.** ClickHouse records one figure per query, not per table, so a query that read several of your tables gives each an equal share of its bytes and CPU time. A consumer's total is then exactly what its queries used. Before 3.19 such a query was counted once per table, which overstated cost for joins.
+- **CPU time is collected from 3.19 on.** Usage collected by an earlier version has no CPU time, so those days are priced on bytes read only. The 30-day window fills with CPU time as new days are collected.

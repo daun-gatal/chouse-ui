@@ -8,6 +8,8 @@ screenshot: monitoring-parts
 
 Parts (`/monitoring/parts`, permission `parts:view`) turns `system.part_log` into a health picture of how data lands, merges and mutates on disk.
 
+This page shows what happened to parts over time. Whether a table is close to ClickHouse's *too many parts* limit right now is on another screen: **Monitoring › Metrics › Parts pressure** lists tables by the active parts in their fullest partition against `parts_to_delay_insert` and `parts_to_throw_insert`, says whether ClickHouse is delaying or rejecting inserts now, and gives the rate of new parts against parts merged away with an estimate of when the limit would be reached. See [Parts pressure](/docs/monitoring-metrics/#parts-pressure).
+
 ## Stacked area charts
 
 The main chart stacks part operations over the active [time window](/docs/monitoring-overview/):
@@ -36,6 +38,7 @@ With `ai:optimize`, part-log rows expose **Diagnose**:
 
 | Question | Go to |
 | --- | --- |
+| How close is a table to *too many parts*? | **Parts pressure** tab of [Metrics](/docs/monitoring-metrics/#parts-pressure) |
 | Which columns waste disk? | [Schema advisor](/docs/monitoring-schema-advisor/) |
 | Are mutations stuck? | [Cluster activity](/docs/monitoring-cluster-activity/) |
 | What caused the merge storm? | [Query logs → By table](/docs/monitoring-query-logs/) |

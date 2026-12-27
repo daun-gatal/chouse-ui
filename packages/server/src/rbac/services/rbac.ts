@@ -22,6 +22,7 @@ import {
 } from '../schema/base';
 import { logger } from '../../utils/logger';
 import { AppError } from '../../types';
+import { emitAuditEvent } from './auditSink';
 import type {
   User,
   Role,
@@ -1041,6 +1042,8 @@ export async function createAuditLog(
     countryRegion?: string;
     deviceModel?: string;
     architecture?: string;
+    /** Not stored: carried on the stdout line (AUDIT_LOG_STDOUT) to join it to the request's log lines. */
+    requestId?: string;
   }
 ): Promise<void> {
   const db = getDatabase() as any;
@@ -1065,8 +1068,12 @@ export async function createAuditLog(
     }
   }
 
+  const id = randomUUID();
+  const status = options?.status || 'success';
+  const createdAt = new Date();
+
   await db.insert(schema.auditLogs).values({
-    id: randomUUID(),
+    id,
     userId,
     action,
     resourceType: options?.resourceType,
@@ -1074,7 +1081,7 @@ export async function createAuditLog(
     details: options?.details,
     ipAddress: options?.ipAddress,
     userAgent: options?.userAgent,
-    status: options?.status || 'success',
+    status,
     errorMessage: options?.errorMessage,
     usernameSnapshot,
     emailSnapshot,
@@ -1091,8 +1098,36 @@ export async function createAuditLog(
     countryRegion: options?.countryRegion,
     deviceModel: options?.deviceModel,
     architecture: options?.architecture,
-    createdAt: new Date(),
+    createdAt,
   });
+
+  // After the row is stored, and never throwing: the database is the record.
+  emitAuditEvent({
+    id,
+    createdAt,
+    action,
+    status,
+    userId,
+    usernameSnapshot,
+    emailSnapshot,
+    resourceType: options?.resourceType,
+    resourceId: options?.resourceId,
+    errorMessage: options?.errorMessage,
+    details: options?.details,
+    ipAddress: options?.ipAddress,
+    requestId: options?.requestId,
+  });
+}
+
+/** The request id the `requestId` middleware put on a Hono context, when the caller passed one. */
+function requestIdOf(c: object): string | undefined {
+  if (!('get' in c) || typeof c.get !== 'function') return undefined;
+  try {
+    const value: unknown = c.get('requestId');
+    return typeof value === 'string' && value !== '' ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -1121,6 +1156,7 @@ export async function createAuditLogWithContext(
     ...options,
     ipAddress: options?.ipAddress || headers.ipAddress,
     userAgent: headers.userAgent,
+    requestId: requestIdOf(c),
     browser: clientInfo.browser || undefined,
     browserVersion: clientInfo.browserVersion || undefined,
     os: clientInfo.os || undefined,

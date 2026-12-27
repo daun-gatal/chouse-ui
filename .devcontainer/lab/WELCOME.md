@@ -35,9 +35,9 @@ through every area. Here is what the lab has ready for each one:
 | **Fleet** | The lab's four ClickHouse servers (26.5, 26.3, 25.8 and 23.8), polled every 30 seconds. |
 | **SQL workspace** | `shop` and `analytics` databases with 2 million orders, a small `finance` database, and four shared saved queries. Every server has the same data. |
 | **Monitoring** | On every server: a steady query load, new orders every 30 seconds, one slow query every 2 minutes and one failing query every 10 minutes. |
-| **Dashboards** | *Shop sales*, plus the *ClickHouse overview*, *Query latency* and *Disk and tables* templates. |
+| **Dashboards** | *Shop sales*, plus the *ClickHouse overview*, *Query latency*, *Disk and tables*, *Merges and parts* and *Replication* templates. |
 | **Data** | Two data-health promises. *Orders keep arriving* holds. *Shop orders are in EUR* breaks on purpose (about one order in ten is in USD), so there's an incident to investigate. Lineage shows the materialized view. |
-| **Alerts** | A fleet threshold rule, *Lab fleet thresholds*. |
+| **Alerts** | A fleet threshold rule, *Lab fleet thresholds*, and a channel, *Lab alert sink*, that keeps what it receives inside the lab. |
 | **Scheduled queries** | *Daily revenue by country*, run once already. |
 | **Admin** | Three teammates, a data access policy that limits analysts to the sample databases, and table descriptions and a `revenue` metric in Context. |
 
@@ -50,7 +50,43 @@ Things to try:
 3. Sign in as `maya` and run `SELECT * FROM finance.payouts`. Her data
    access policy covers only `shop` and `analytics`, so CHouse UI refuses it.
 
-## 4. Try 3.18 on four ClickHouse versions
+## 4. What to look at
+
+The default connection, *Lab ClickHouse 26.5*, has two problems running on
+purpose, and the 26.3 server has a login that can only read.
+
+| Situation | Where to look | What you should see |
+|---|---|---|
+| **Inserts are being delayed.** A tracker writes a few rows at a time, about 100 times a minute, into `shop.page_events`. | **Monitoring › Metrics › Parts pressure** and **Data › Pipelines**; the *Merges and parts* dashboard | The table holds about 100 parts in one partition. ClickHouse delays its inserts above 40 and would reject them above 400. The writer is the ClickHouse user `page_tracker`, client `page-tracker/1.4`. |
+| **Three mutations are stuck on one part.** | **Monitoring › Cluster › Mutations** | Three unfinished mutations on `shop.returns` with the same failed part and the same error. Only the oldest is broken; the other two wait behind it. CHouse UI 3.19 and newer mark them **Oldest of 3** and **Behind**. |
+| **A login that can only read.** | **Admin › Connections**, add a connection and press **Test connection** | What a read-only ClickHouse login can and can't serve. CHouse UI 3.19 and newer then save it, with a warning that lists what won't work; 3.18 tests it but refuses to save it. |
+| **Alerts that stay in the lab.** | **Admin › Alerting**; then `SELECT * FROM lab.alert_sink` in the SQL workspace | Every notification sent to *Lab alert sink* is a row of that table. Send a test message from the channel to try it. |
+
+Things to try:
+
+1. Fix the stuck mutations: kill the **oldest** one, the
+   `UPDATE quantity = toUInt32(quantity_text)`. On CHouse UI 3.19 and newer,
+   open that row and press **Propose kill** to see the fix it files; running
+   it needs two other approvers and a remediation credential, which the lab
+   does not set up. So kill it in SQL, and the other two finish within
+   seconds:
+   `KILL MUTATION WHERE database = 'shop' AND table = 'returns' AND mutation_id = '<the oldest id>'`.
+   The error names the cause: one row has `quantity_text = 'two'`.
+2. Find the tiny batches in **Monitoring › Query logs**: filter on
+   `lab:tiny-batches`. Each insert writes one to seven rows and makes one
+   part.
+3. Test the read-only login: host `clickhouse-26-3`, port `8123`, user
+   `lab_readonly`, SSL off. The password is the lab's ClickHouse password:
+   run `grep '^CLICKHOUSE_PASSWORD=' .devcontainer/lab/.env` in the terminal.
+
+The lab runs the latest published CHouse UI image, so where a line above
+names a version, what you see depends on the version of that image.
+
+`shop.page_events` can't reach its reject threshold, and it cleans up after
+itself. How each situation is built, and how to reset the mutations, is in
+[the lab's README](README.md#scenarios).
+
+## 5. Try 3.18 on four ClickHouse versions
 
 CHouse UI 3.18 asks each ClickHouse server what it can do instead of assuming.
 The lab has one connection per version, and each one shows a different
@@ -87,7 +123,7 @@ connection, *Lab ClickHouse 26.5*, holds the dashboards, alerts, scheduled
 report and data-health promises, and the teammates' data access policy covers
 only that connection.
 
-## 5. Turn on AI (optional)
+## 6. Turn on AI (optional)
 
 The AI features (the AI SRE, *Optimize with AI*, Chobi, chat) need a model.
 The lab uses **your own key**, billed to you:

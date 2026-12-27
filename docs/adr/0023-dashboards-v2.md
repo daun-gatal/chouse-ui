@@ -1,6 +1,6 @@
 # 0023 — Dashboards v2: Canvas, Intent-Based AI Layout, Context, Baselines and Production Features
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-22
 - **Builds on:** [0021](0021-custom-dashboards.md) (dashboards, panels, the run pipeline, panel alerts, AI drafting — amended here), [0010](0010-pod-local-state-and-multi-replica-correctness.md) (leases, pod-local caches), [0015](0015-cluster-aware-materialize-destinations.md) (`ON CLUSTER` destinations), [0016](0016-data-observability-platform.md) (change events, incidents, the remediation catalog and its approval flow, the Doctor), [0019](0019-deepagents-managed-in-the-ui.md) (AI features run as registry agents), [0020](0020-ai-usage-and-data-egress-tracking.md) (AI usage is recorded)
 - **Scope:** the panel model and layout, the AI drafter's output, and new dashboard

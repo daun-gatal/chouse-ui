@@ -21,6 +21,12 @@ cors_origin: "*"
 # Server log level: debug | info | warn | error (JSON logs via Pino)
 log_level: debug
 
+# Also write every audit event to stdout as one JSON line with "audit": true, whatever log_level is (default false)
+audit:
+  log_stdout: false
+  # With log_stdout on, also put the actor's email address and IP address on each line (default false: both are null)
+  log_stdout_pii: false
+
 # ============================================
 # RBAC Database Configuration
 # ============================================
@@ -123,7 +129,7 @@ remediation:
 # ============================================
 doctor:
   schedule_file: /app/data/doctor-schedule.json
-  auto_rca_cooldown_minutes: 60
+  auto_rca_cooldown_minutes: 15
 
 # ============================================
 # Scheduled Queries (DataOps) — optional

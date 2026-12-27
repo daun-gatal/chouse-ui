@@ -548,6 +548,117 @@ export async function executeQueryStream(
   }
 }
 
+// ============================================
+// Whole-result download
+// ============================================
+
+export type ExportFileFormat = "csv" | "tsv" | "jsonl";
+
+/**
+ * The server's hard caps for one whole-result download, for the dialog's
+ * wording before a run. They mirror `EXPORT_LIMITS` in the server's
+ * `routes/queryExport.ts`; a finished download reports the caps that applied.
+ */
+export const EXPORT_MAX_ROWS = 1_000_000;
+export const EXPORT_MAX_BYTES = 500 * 1024 * 1024;
+export const EXPORT_MAX_SECONDS = 600;
+
+export interface ExportProgress {
+  rows: number;
+  bytes: number;
+}
+
+export type ExportOutcome =
+  | { status: "complete"; rows: number; bytes: number }
+  | { status: "truncated"; rows: number; bytes: number; reason: "rows" | "bytes"; maxRows: number; maxBytes: number }
+  | { status: "failed"; rows: number; bytes: number; message: string };
+
+const EXPORT_DROPPED = "The connection closed before the download finished.";
+
+function numberOf(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Re-run a SELECT on the server and hand the whole result, as file text, to
+ * `write` piece by piece (`POST /query/export`). `write` is awaited before the
+ * next piece is read, so a slow disk slows the download instead of filling
+ * memory. A refusal before the first byte (access denied, not a SELECT) throws
+ * an `ApiError`; an abort throws the `AbortError`; everything after that is
+ * reported in the returned outcome, because by then part of the file exists.
+ */
+export async function exportQueryResult(
+  query: string,
+  format: ExportFileFormat,
+  write: (text: string) => Promise<void>,
+  signal?: AbortSignal,
+  onProgress?: (progress: ExportProgress) => void
+): Promise<ExportOutcome> {
+  const response = await api.stream("POST", "/query/export", { query, format }, signal);
+  if (!response.body) throw new Error("The server sent no data.");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let rows = 0;
+  let bytes = 0;
+
+  const handle = async (line: string): Promise<ExportOutcome | null> => {
+    if (!line.trim()) return null;
+    const frame: unknown = JSON.parse(line);
+    if (typeof frame !== "object" || frame === null) return null;
+    const msg: Record<string, unknown> = { ...frame };
+    rows = numberOf(msg.rows, rows);
+    if (msg.t === "d" && typeof msg.s === "string") {
+      await write(msg.s);
+      // Characters, not bytes: close enough for a progress line. The last frame carries the exact size.
+      bytes += msg.s.length;
+      onProgress?.({ rows, bytes });
+      return null;
+    }
+    bytes = numberOf(msg.bytes, bytes);
+    if (msg.t === "err") {
+      return { status: "failed", rows, bytes, message: typeof msg.message === "string" ? msg.message : "The query failed." };
+    }
+    if (msg.t !== "e") return null;
+    if (msg.truncated === "rows" || msg.truncated === "bytes") {
+      return {
+        status: "truncated",
+        rows,
+        bytes,
+        reason: msg.truncated,
+        maxRows: numberOf(msg.maxRows, EXPORT_MAX_ROWS),
+        maxBytes: numberOf(msg.maxBytes, EXPORT_MAX_BYTES),
+      };
+    }
+    return { status: "complete", rows, bytes };
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf("\n");
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        const outcome = await handle(line);
+        if (outcome) return outcome;
+        nl = buffer.indexOf("\n");
+      }
+    }
+    const outcome = await handle(buffer);
+    return outcome ?? { status: "failed", rows, bytes, message: EXPORT_DROPPED };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    if (signal?.aborted) throw new DOMException("The download was cancelled.", "AbortError");
+    return { status: "failed", rows, bytes, message: error instanceof Error && error.message ? error.message : EXPORT_DROPPED };
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 /** Chouse AI's diagnosis of a system.errors entry — cause + concrete fix steps. */
 export interface ErrorDiagnosis {
   code?: number;

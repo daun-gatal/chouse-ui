@@ -1,8 +1,19 @@
-import type { ElementType } from "react";
-import { FileStack, Database, TrendingUp, AlertTriangle, Gauge, Timer, Activity } from "lucide-react";
+import { Fragment, useCallback, useId, useState, type ElementType, type ReactElement } from "react";
+import { FileStack, Database, TrendingUp, AlertTriangle, Gauge, Timer, Activity, ChevronRight } from "lucide-react";
 
 import type { PartsPressureRow } from "@/api/metrics";
 import { cn, formatCompactNumber } from "@/lib/utils";
+
+import { PartsPressureDetail } from "./PartsPressureDetail";
+import {
+  ETA_DANGER_MIN,
+  PARTS_WARN_RATIO,
+  partsThresholds,
+  rowRisk,
+  stateChip,
+  stateNow,
+  thresholdCaption,
+} from "./partsPressureView";
 
 interface SummaryProps {
   data: PartsPressureRow[];
@@ -32,33 +43,21 @@ function formatRate(perMin: number): string {
   return formatCompactNumber(Math.round(perMin * 100) / 100);
 }
 
-/** Tables crossing this fraction of parts_to_throw_insert are flagged amber. */
-const PARTS_WARN_RATIO = 0.7;
-/** A projected eta below this (minutes) is treated as imminent (red). */
-const ETA_DANGER_MIN = 180;
-
-function rowRisk(row: PartsPressureRow): "danger" | "warn" | "ok" {
-  const ratio = row.parts_threshold > 0 ? row.max_parts_in_partition / row.parts_threshold : 0;
-  const diverging = row.net_parts_per_min > 0;
-  if (ratio >= 1 || (diverging && row.eta_minutes >= 0 && row.eta_minutes < ETA_DANGER_MIN)) {
-    return "danger";
-  }
-  if (ratio >= PARTS_WARN_RATIO || diverging) return "warn";
-  return "ok";
-}
-
 /**
  * Parts pressure summary — section header + KPI cards. Rendered as its own
- * standalone card in the Parts Pressure tab (the per-table detail lives in a
+ * standalone card in the Parts pressure tab (the per-table detail lives in a
  * separate card below, matching the other Metrics sub-tabs' layout).
  */
-export function PartsPressureSummary({ data, windowMinutes, isLoading }: SummaryProps) {
+export function PartsPressureSummary({ data, windowMinutes, isLoading }: SummaryProps): ReactElement {
   const diverging = data.filter((r) => r.net_parts_per_min > 0).length;
   const atRisk = data.filter((r) => rowRisk(r) === "danger").length;
 
-  const worst = data.reduce<{ ratio: number; table: string } | null>((acc, r) => {
-    const ratio = r.parts_threshold > 0 ? r.max_parts_in_partition / r.parts_threshold : 0;
-    return !acc || ratio > acc.ratio ? { ratio, table: `${r.database}.${r.table}` } : acc;
+  // A table the limit does not apply to has no fill worth ranking.
+  const worst = data.reduce<{ ratio: number; table: string; now: string | null } | null>((acc, r) => {
+    const { state, reject, worst: parts } = partsThresholds(r);
+    if (state === "not_applicable") return acc;
+    const ratio = reject > 0 ? parts / reject : 0;
+    return !acc || ratio > acc.ratio ? { ratio, table: `${r.database}.${r.table}`, now: stateNow(state) } : acc;
   }, null);
   const soonest = data
     .filter((r) => r.net_parts_per_min > 0 && r.eta_minutes >= 0)
@@ -111,7 +110,7 @@ export function PartsPressureSummary({ data, windowMinutes, isLoading }: Summary
             label="Worst fill"
             icon={Gauge}
             value={worst ? `${Math.round(worst.ratio * 100)}%` : "—"}
-            sub={worst ? worst.table : "no tables"}
+            sub={worst ? (worst.now ? `${worst.table} · ${worst.now}` : worst.table) : "no tables"}
             tone={worst && worst.ratio >= 1 ? "danger" : worst && worst.ratio >= PARTS_WARN_RATIO ? "warn" : "ok"}
           />
           <StatCard
@@ -137,9 +136,20 @@ export function PartsPressureSummary({ data, windowMinutes, isLoading }: Summary
 /**
  * Per-table parts pressure detail — its own standalone card. Worst partitions
  * sort to the top; rows turn amber approaching parts_to_throw_insert and red
- * when a positive net part rate projects an imminent breach.
+ * when a positive net part rate projects an imminent breach. A row opens to
+ * explain itself (insert sizes, writers, what the limit means); several can be
+ * open at once and stay open across a refresh.
  */
-export function PartsPressureTable({ data, isLoading, error }: TableProps) {
+export function PartsPressureTable({ data, isLoading, error }: TableProps): ReactElement {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const toggle = useCallback((key: string): void => {
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }, []);
+
   return (
     <div className="flex flex-col gap-3 p-4">
       <div className="flex items-end justify-between gap-3 px-1">
@@ -177,11 +187,17 @@ export function PartsPressureTable({ data, isLoading, error }: TableProps) {
                 <th className="pb-2 pr-3 text-right font-mono text-[10px] uppercase tracking-[0.14em] text-paper-faint">
                   Active parts
                 </th>
-                <th className="pb-2 pr-3 text-right font-mono text-[10px] uppercase tracking-[0.14em] text-paper-faint">
+                <th
+                  className="pb-2 pr-3 text-right font-mono text-[10px] uppercase tracking-[0.14em] text-paper-faint"
+                  title="New parts written by inserts per minute"
+                >
                   Insert/min
                 </th>
-                <th className="pb-2 pr-3 text-right font-mono text-[10px] uppercase tracking-[0.14em] text-paper-faint">
-                  Merge/min
+                <th
+                  className="pb-2 pr-3 text-right font-mono text-[10px] uppercase tracking-[0.14em] text-paper-faint"
+                  title="Parts merged away per minute"
+                >
+                  Merged/min
                 </th>
                 <th className="pb-2 pr-3 text-right font-mono text-[10px] uppercase tracking-[0.14em] text-paper-faint">
                   Net/min
@@ -192,9 +208,10 @@ export function PartsPressureTable({ data, isLoading, error }: TableProps) {
               </tr>
             </thead>
             <tbody>
-              {data.map((row) => (
-                <PartsRow key={`${row.database}.${row.table}`} row={row} />
-              ))}
+              {data.map((row) => {
+                const key = `${row.database}.${row.table}`;
+                return <PartsRow key={key} row={row} rowKey={key} isOpen={open.has(key)} onToggle={toggle} />;
+              })}
             </tbody>
           </table>
         </div>
@@ -238,14 +255,31 @@ function StatCard({
   );
 }
 
-function PartsRow({ row }: { row: PartsPressureRow }) {
+interface PartsRowProps {
+  row: PartsPressureRow;
+  rowKey: string;
+  isOpen: boolean;
+  onToggle: (key: string) => void;
+}
+
+const CHIP_TONES = {
+  warn: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  danger: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300",
+} as const;
+
+function PartsRow({ row, rowKey, isOpen, onToggle }: PartsRowProps): ReactElement {
+  const detailId = useId();
   const risk = rowRisk(row);
-  const ratio =
-    row.parts_threshold > 0
-      ? Math.min(1, row.max_parts_in_partition / row.parts_threshold)
-      : 0;
-  const barColor =
-    risk === "danger" ? "bg-red-500" : risk === "warn" ? "bg-amber-500" : "bg-brand";
+  const thresholds = partsThresholds(row);
+  const chip = stateChip(thresholds.state);
+  const notApplicable = thresholds.state === "not_applicable";
+  const barColor = notApplicable
+    ? "bg-paper-faint"
+    : risk === "danger"
+      ? "bg-red-500"
+      : risk === "warn"
+        ? "bg-amber-500"
+        : "bg-brand";
   const netColor =
     row.net_parts_per_min > 0
       ? "text-red-400"
@@ -254,42 +288,95 @@ function PartsRow({ row }: { row: PartsPressureRow }) {
         : "text-paper-muted";
 
   return (
-    <tr className="border-b border-ink-500/60 transition-colors hover:bg-ink-200/60">
-      <td className="py-1.5 pr-3 font-mono text-[11px] text-paper whitespace-nowrap">
-        <span className="text-paper-muted">{row.database}.</span>
-        {row.table}
-      </td>
-      <td className="py-1.5 pr-3 min-w-[160px]">
-        <div className="flex items-center gap-2">
-          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-ink-300">
-            <div className={cn("h-full rounded-full", barColor)} style={{ width: `${ratio * 100}%` }} />
-          </div>
-          <span className="font-mono text-[11px] text-paper-muted whitespace-nowrap">
-            {formatCompactNumber(row.max_parts_in_partition)}/{formatCompactNumber(row.parts_threshold)}
-          </span>
-        </div>
-      </td>
-      <td className="py-1.5 pr-3 text-right font-mono text-[11px] text-paper-muted">
-        {formatCompactNumber(row.active_parts)}
-      </td>
-      <td className="py-1.5 pr-3 text-right font-mono text-[11px] text-paper-muted">
-        {formatRate(row.insert_parts_per_min)}
-      </td>
-      <td className="py-1.5 pr-3 text-right font-mono text-[11px] text-paper-muted">
-        {formatRate(row.merge_parts_per_min)}
-      </td>
-      <td className={cn("py-1.5 pr-3 text-right font-mono text-[11px]", netColor)}>
-        {row.net_parts_per_min > 0 ? "+" : ""}
-        {formatRate(row.net_parts_per_min)}
-      </td>
-      <td
+    <Fragment>
+      <tr
         className={cn(
-          "py-1.5 text-right font-mono text-[11px]",
-          risk === "danger" ? "text-red-400 font-semibold" : "text-paper-muted",
+          "cursor-pointer border-b border-ink-500/60 transition-colors hover:bg-ink-200/60",
+          isOpen && "bg-ink-200/40",
         )}
+        onClick={() => onToggle(rowKey)}
       >
-        {formatEta(row.eta_minutes)}
-      </td>
-    </tr>
+        <td className="py-1.5 pr-3 font-mono text-[11px] text-paper whitespace-nowrap">
+          {/* The button carries the keyboard and screen-reader behaviour; the row click is a larger target for the same action. */}
+          <button
+            type="button"
+            aria-expanded={isOpen}
+            aria-controls={detailId}
+            aria-label={`${isOpen ? "Hide" : "Show"} why for ${rowKey}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggle(rowKey);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xs text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            <ChevronRight
+              className={cn("h-3 w-3 shrink-0 text-paper-dim transition-transform", isOpen && "rotate-90")}
+              aria-hidden
+            />
+            <span>
+              <span className="text-paper-muted">{row.database}.</span>
+              {row.table}
+            </span>
+          </button>
+        </td>
+        <td className="py-1.5 pr-3 min-w-[220px]">
+          <div className="flex items-center gap-2">
+            <div className="relative h-1.5 flex-1 rounded-full bg-ink-300">
+              <div className={cn("h-full rounded-full", barColor)} style={{ width: `${thresholds.fill * 100}%` }} />
+              {thresholds.delayMark !== null && !notApplicable && (
+                <span
+                  data-testid="delay-marker"
+                  className="absolute -top-1 h-3.5 w-px bg-paper-muted"
+                  style={{ left: `${thresholds.delayMark * 100}%` }}
+                  aria-hidden
+                />
+              )}
+            </div>
+            <span className="font-mono text-[11px] text-paper-muted whitespace-nowrap">
+              {formatCompactNumber(row.max_parts_in_partition)}/{formatCompactNumber(row.parts_threshold)}
+            </span>
+            {chip && (
+              <span
+                className={cn(
+                  "inline-flex items-center rounded-xs border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em]",
+                  CHIP_TONES[chip.tone],
+                )}
+              >
+                {chip.label}
+              </span>
+            )}
+          </div>
+          <div className="mt-1 font-mono text-[10px] text-paper-faint whitespace-nowrap">{thresholdCaption(thresholds)}</div>
+        </td>
+        <td className="py-1.5 pr-3 text-right font-mono text-[11px] text-paper-muted">
+          {formatCompactNumber(row.active_parts)}
+        </td>
+        <td className="py-1.5 pr-3 text-right font-mono text-[11px] text-paper-muted">
+          {formatRate(row.insert_parts_per_min)}
+        </td>
+        <td className="py-1.5 pr-3 text-right font-mono text-[11px] text-paper-muted">
+          {formatRate(row.merge_parts_per_min)}
+        </td>
+        <td className={cn("py-1.5 pr-3 text-right font-mono text-[11px]", netColor)}>
+          {row.net_parts_per_min > 0 ? "+" : ""}
+          {formatRate(row.net_parts_per_min)}
+        </td>
+        <td
+          className={cn(
+            "py-1.5 text-right font-mono text-[11px]",
+            risk === "danger" ? "text-red-400 font-semibold" : "text-paper-muted",
+          )}
+        >
+          {formatEta(row.eta_minutes)}
+        </td>
+      </tr>
+      {isOpen && (
+        <tr id={detailId} className="border-b border-ink-500/60">
+          <td colSpan={7} className="p-0">
+            <PartsPressureDetail row={row} />
+          </td>
+        </tr>
+      )}
+    </Fragment>
   );
 }

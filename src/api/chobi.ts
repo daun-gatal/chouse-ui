@@ -11,12 +11,14 @@ export type BriefingRef =
   | { type: "incident"; source: string; id: string }
   | { type: "job"; id: string }
   | { type: "action"; id: string }
-  | { type: "promise"; id: string };
+  | { type: "promise"; id: string }
+  /** A fleet condition: the monitoring view that shows it. */
+  | { type: "monitoring"; view: "parts_pressure" | "cluster" };
 
 export interface BriefingItem {
   /** Stable across briefings: a key Chobi has not seen before is news. */
   key: string;
-  kind: "incident" | "schedule" | "connection" | "approval" | "watch";
+  kind: "incident" | "schedule" | "connection" | "approval" | "watch" | "fleet";
   severity: BriefingSeverity;
   title: string;
   detail: string | null;

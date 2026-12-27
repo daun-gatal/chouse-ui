@@ -29,7 +29,7 @@ const FAQS: FaqItem[] = [
   },
   {
     question: "Why not just Grafana + a ClickHouse exporter?",
-    answer: "Grafana is great for dashboards (CHouse UI now has its own too, with alerts on any panel), but you can't kill a runaway query from Grafana, manage RBAC and encrypted connections, browse the schema, or get an AI root-cause analysis. CHouse UI is the operator's console — it acts on the cluster, not just graphs it. Plenty of teams run both.",
+    answer: "Grafana is great for dashboards (CHouse UI now has its own too, with panel alerts and recommended presets on template dashboards), but you can't kill a runaway query from Grafana, manage RBAC and encrypted connections, browse the schema, or get an AI root-cause analysis. CHouse UI is the operator's console — it acts on the cluster, not just graphs it. Plenty of teams run both.",
     docs: [{ label: "Monitoring", href: "/docs/monitoring-overview/" }],
   },
   {
@@ -79,8 +79,28 @@ const FAQS: FaqItem[] = [
   },
   {
     question: "Does it use ClickHouse's own users and grants?",
-    answer: "No — it adds its own layer on top. The ClickHouse credentials are stored encrypted server-side, and access is gated by app-level roles, permissions, and data-access rules — so a team shares one workspace without each person needing a ClickHouse account or the connection password. (Some UIs instead mirror ClickHouse's native grants — simpler, but it ties UI access to CH-level users.)",
-    docs: [{ label: "Users & roles", href: "/docs/rbac-roles/" }],
+    answer: "By default, a shared connection uses one encrypted server-side login (which can be read-only, including readonly = 1) and gates users with app-level roles, permissions, and data-access rules — so a team shares one workspace without each person needing a ClickHouse password. If you want ClickHouse itself to enforce per-role or per-user grants, you can also switch a connection to Role ceiling or Personal.",
+    docs: [
+      { label: "Connections", href: "/docs/connections/" },
+      { label: "Least-privilege grants", href: "/docs/guide-monitoring-login-grants/" },
+      { label: "Users & roles", href: "/docs/rbac-roles/" },
+    ],
+  },
+  {
+    question: "Can I connect a read-only ClickHouse user?",
+    answer: "Yes. On a shared-login connection, only the reading features are required to save (SELECT ON system.* and SHOW ON *.*, plus SELECT on the databases people query); Query control and Data editing warn instead of blocking, and Test connection offers a copyable Read-only role script. Profiles with readonly = 2 work normally, and readonly = 1 profiles are also supported (CHouse UI omits per-query settings and enforces time, row and size caps itself).",
+    docs: [
+      { label: "A login that can only read", href: "/docs/connections/#a-login-that-can-only-read" },
+      { label: "Least-privilege grants", href: "/docs/guide-monitoring-login-grants/" },
+    ],
+  },
+  {
+    question: "Can I export full query results or forward audit logs to a SIEM?",
+    answer: "Yes. The SQL editor's Export Data dialog includes a Whole result mode for SELECT statements that streams CSV, TSV or JSON Lines (up to 1,000,000 rows, 500 MB, or 10 minutes, capped at 2 concurrent downloads per account and 8 per server) through the same data access check, with formula neutralisation on CSV and TSV. For SIEM forwarding, set AUDIT_LOG_STDOUT=true to write every audit event as a JSON line marked \"audit\": true at info level — secret keys are redacted, SQL string literals are masked to '?', and email/IP are omitted unless AUDIT_LOG_STDOUT_PII=true.",
+    docs: [
+      { label: "Exports", href: "/docs/explorer-export/" },
+      { label: "Audit events on stdout", href: "/docs/audit-log/#audit-events-on-stdout" },
+    ],
   },
   {
     question: "How does the AI Optimizer work?",

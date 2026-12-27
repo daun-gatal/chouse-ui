@@ -184,6 +184,14 @@ are rendered, so existing installs render exactly as before.
 - name: UPGRADE_CHECK_ENABLED
   value: "true"
 {{- end }}
+{{- if .Values.audit.logStdout }}
+- name: AUDIT_LOG_STDOUT
+  value: "true"
+{{- end }}
+{{- if .Values.audit.logStdoutPii }}
+- name: AUDIT_LOG_STDOUT_PII
+  value: "true"
+{{- end }}
 {{- with .Values.remediation.maintenanceWindow }}
 - name: REMEDIATION_MAINTENANCE_WINDOW
   value: {{ . | quote }}

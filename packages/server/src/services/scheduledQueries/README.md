@@ -5,7 +5,7 @@ Scheduled Queries (ADR 0002, ADR 0015): read-only SELECT jobs on a cadence, with
 
 ## Interface
 - `[scheduler.ts:ScheduledQueryScheduler]`.
-- `[runner.ts:enqueueRun]`, `[runner.ts:execute]`, `[runner.ts:resolveWindow]`, `[runner.ts:chainActionFor]`.
+- `[runner.ts:enqueueRun]`, `[runner.ts:execute]`, `[runner.ts:resolveWindow]`, `[runner.ts:chainActionFor]`, `[runner.ts:runFailureMessage]`.
 - `[cadence.ts:cadenceToCron]`, `[cadence.ts:lastScheduledFireMs]`, `[cadence.ts:previousFireMs]`, `[cadence.ts:nextFireTimes]`, `[cadence.ts:validateCron]`.
 - `[validation.ts:validateReadOnlySelect]`, `[validation.ts:buildExecutableQuery]`, `[validation.ts:KNOWN_TOKENS]`.
 - `[materialize.ts:executeMaterialize]`, `[materialize.ts:buildCreateStatements]`, `[materialize.ts:diffSchema]`, `[materialize.ts:checkEngineFit]`.
@@ -22,6 +22,7 @@ Scheduled Queries (ADR 0002, ADR 0015): read-only SELECT jobs on a cadence, with
 - Jobs run on the stored connection's own login, sent for the job's owner (`owner_id`); a job with no owner is refused and its run records `[runner.ts:NO_OWNER]` (`[runner.ts:jobActor]`, ADR 0033 §4). `created_by` only records who created the job. Without view-all a job is visible to its owner, or to its creator while it has no owner (`[store.ts:isJobOf]`): its results are read with the owner's access.
 - The owner is whoever last changed what the job does: the routes call `[store.ts:setJobOwner]` when a save changes the SQL, the output or the channels, and for "assign to me" only when the job has no owner.
 - A read-only run sends the owner's `CheckedStatement`, checked on the text and the parameter values of that run, with `readonly = 2`; a materialize run wraps the checked SELECT in CHouse-built statements.
+- A failed run records, and notifies with, the editor's wording for a ClickHouse grant or read-only refusal (it names the grant ClickHouse asked for, worded for the connection's kind); any other failure keeps its own text. The log line keeps ClickHouse's raw text (`[runner.ts:runFailureMessage]`, `[runner.ts:execute]`).
 - Limits: `MAX_CONCURRENCY = 4` runs, outbox batches of 20 rows with a 5 min lease and at most 5 attempts (`[scheduler.ts:MAX_CONCURRENCY]`, `[scheduler.ts:OUTBOX_BATCH]`, `[scheduler.ts:OUTBOX_LEASE_TTL_MS]`, `[scheduler.ts:OUTBOX_MAX_ATTEMPTS]`).
 - A pinned session sends `session_check = 1` after the first statement so a moved session fails instead of silently splitting (`[../chExecutor/session.ts:pinnedSession]`).
 

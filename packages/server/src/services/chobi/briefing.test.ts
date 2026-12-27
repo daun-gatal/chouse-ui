@@ -8,7 +8,7 @@ import { describe, expect, it } from "bun:test";
 
 import { PERMISSIONS } from "../../rbac/schema/base";
 import type { ActionApi } from "../ai/actions/types";
-import { buildBriefing } from "./briefing";
+import { buildBriefing, type VisibleTables } from "./briefing";
 
 const NOW = 1_800_000_000_000;
 
@@ -112,13 +112,18 @@ describe("buildBriefing", () => {
     const briefing = await buildBriefing(fakeApi(base, calls), { id: "u1", permissions: [], superAdmin: false }, NOW);
     expect(calls).not.toContain("/api/observe/incidents");
     expect(calls).not.toContain("/api/scheduled-queries");
-    expect(briefing.unavailable).toEqual(["incidents (needs observe:view or data_health:view)", "scheduled queries (needs scheduled_queries:view)"]);
+    expect(briefing.unavailable).toEqual([
+      "incidents (needs observe:view or data_health:view)",
+      "scheduled queries (needs scheduled_queries:view)",
+      "parts pressure (needs metrics:view:advanced)",
+      "replication (needs cluster:view)",
+    ]);
     expect(briefing.connections.find((c) => c.id === "prod")?.items).toEqual([]);
   });
 
   it("keeps going when a source fails", async () => {
     const briefing = await buildBriefing(fakeApi({ ...base, "/api/observe/incidents": new Error("boom"), "/api/fleet/snapshots": new Error("down") }), everything, NOW);
-    expect(briefing.unavailable).toEqual(["incidents", "fleet health"]);
+    expect(briefing.unavailable).toEqual(["incidents", "fleet health", "parts pressure (needs metrics:view:advanced)", "replication (needs cluster:view)"]);
     expect(briefing.connections.find((c) => c.id === "dev")?.items.map((i) => i.kind)).toEqual(["schedule"]);
   });
 
@@ -154,5 +159,143 @@ describe("buildBriefing", () => {
     expect(briefing.connections.find((c) => c.id === "dev")?.status).toBe("attention");
     expect(briefing.connections.flatMap((c) => c.items).some((i) => i.kind === "connection")).toBe(false);
     expect(briefing.unavailable).toContain("fleet health (the fleet poller is off)");
+  });
+});
+
+describe("buildBriefing fleet conditions", () => {
+  const SECRET = "finance.salaries";
+  const fleetOnly = { id: "u1", permissions: [PERMISSIONS.FLEET_VIEW], superAdmin: false };
+  const monitoring = { id: "u1", permissions: [PERMISSIONS.FLEET_VIEW, PERMISSIONS.METRICS_VIEW_ADVANCED, PERMISSIONS.CLUSTER_VIEW], superAdmin: false };
+  const everyTable: VisibleTables = async (_connectionId, _database, tables) => tables;
+
+  function snapshot(connectionId: string, summary: Record<string, unknown>, parts: Record<string, unknown>[], ageMs = 30_000): Record<string, unknown> {
+    return {
+      connectionId,
+      capturedAt: (NOW - ageMs) / 1000,
+      metrics: { summary: { data: [summary], error: null }, parts_pressure: { data: parts, error: null } },
+    };
+  }
+
+  const parts = [
+    { database: "shop", table: "orders", max_parts_in_partition: 3100, parts_threshold: 3000, net_parts_per_min: 2, eta_minutes: 0 },
+    { database: "finance", table: "salaries", max_parts_in_partition: 900, parts_threshold: 3000, parts_to_delay_insert: 1000, net_parts_per_min: 5, eta_minutes: 20 },
+    { database: "shop", table: "calm", max_parts_in_partition: 10, parts_threshold: 3000, net_parts_per_min: 0, eta_minutes: -1 },
+  ];
+  const sick = { sick_replicas: 2, max_replica_lag_seconds: 400, max_lag_replica: "finance.salaries.r1", open_mutations: 7 };
+
+  function routes(connections: Record<string, unknown>[]): Routes {
+    return { ...base, "/api/fleet/snapshots": { workerEnabled: true, connections } };
+  }
+
+  it("lists replication and parts conditions with a link to the page that owns them", async () => {
+    const briefing = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), monitoring, NOW, everyTable);
+    const items = briefing.connections.find((c) => c.id === "prod")?.items.filter((i) => i.kind === "fleet") ?? [];
+    expect(items).toEqual([
+      { key: "fleet:prod:replication", kind: "fleet", severity: "bad", title: "2 replicas lagging or read-only", detail: "Worst replica is 7 min behind.", at: NOW - 30_000, connectionId: "prod", ref: { type: "monitoring", view: "cluster" } },
+      { key: "fleet:prod:parts:shop.orders", kind: "fleet", severity: "bad", title: "shop.orders is past its parts limit", detail: "3100 of 3000 parts in its largest partition; ClickHouse rejects inserts.", at: NOW - 30_000, connectionId: "prod", ref: { type: "monitoring", view: "parts_pressure" } },
+      { key: "fleet:prod:parts:finance.salaries", kind: "fleet", severity: "warn", title: "finance.salaries reaches its parts limit in about 20 min", detail: "900 of 3000 parts in its largest partition, gaining 5.0 a minute.", at: NOW - 30_000, connectionId: "prod", ref: { type: "monitoring", view: "parts_pressure" } },
+    ]);
+    expect(briefing.connections.find((c) => c.id === "prod")?.status).toBe("attention");
+    expect(briefing.unavailable).not.toContain("parts pressure (needs metrics:view:advanced)");
+  });
+
+  it("says when ClickHouse is delaying inserts into a table", async () => {
+    const delayed = [{ database: "shop", table: "events", max_parts_in_partition: 1200, parts_threshold: 3000, parts_to_delay_insert: 1000, net_parts_per_min: 0, eta_minutes: -1, state: "delaying" }];
+    const briefing = await buildBriefing(fakeApi(routes([snapshot("prod", {}, delayed)])), monitoring, NOW, everyTable);
+    expect(briefing.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet")).toEqual([
+      expect.objectContaining({ key: "fleet:prod:parts:shop.events", severity: "warn", title: "Inserts into shop.events are being delayed", detail: "1200 of 3000 parts in its largest partition, past the delay threshold of 1000." }),
+    ]);
+  });
+
+  it("warns on replica lag past the degraded bound, and stays quiet below it", async () => {
+    const briefing = await buildBriefing(fakeApi(routes([
+      snapshot("prod", { sick_replicas: 0, max_replica_lag_seconds: 45 }, []),
+      snapshot("dev", { sick_replicas: 0, max_replica_lag_seconds: 29 }, []),
+    ])), monitoring, NOW, everyTable);
+    expect(briefing.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet").map((i) => [i.connectionId, i.severity, i.title])).toEqual([["prod", "warn", "Replica lag 45 s"]]);
+  });
+
+  it("never treats open mutations alone as a condition", async () => {
+    const briefing = await buildBriefing(fakeApi(routes([snapshot("prod", { sick_replicas: 0, max_replica_lag_seconds: 0, open_mutations: 500 }, [])])), monitoring, NOW, everyTable);
+    expect(briefing.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet")).toEqual([]);
+  });
+
+  it("gives a viewer with fleet:view only no fleet condition and no table name", async () => {
+    const asked: string[] = [];
+    const briefing = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), fleetOnly, NOW, async (_c, database, tables) => {
+      asked.push(database);
+      return tables;
+    });
+    expect(briefing.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet")).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(JSON.stringify(briefing)).not.toContain("salaries");
+    expect(JSON.stringify(briefing)).not.toContain("orders");
+    expect(briefing.unavailable).toEqual(expect.arrayContaining(["parts pressure (needs metrics:view:advanced)", "replication (needs cluster:view)"]));
+  });
+
+  it("checks each condition against its own page's permission", async () => {
+    const clusterOnly = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), { ...fleetOnly, permissions: [PERMISSIONS.FLEET_VIEW, PERMISSIONS.CLUSTER_VIEW] }, NOW, everyTable);
+    expect(clusterOnly.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet").map((i) => i.key)).toEqual(["fleet:prod:replication"]);
+    expect(JSON.stringify(clusterOnly)).not.toContain(SECRET);
+
+    // Basic metrics opens Monitoring › Metrics, but not its Parts pressure tab.
+    const basicMetrics = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), { ...fleetOnly, permissions: [PERMISSIONS.FLEET_VIEW, PERMISSIONS.METRICS_VIEW] }, NOW, everyTable);
+    expect(basicMetrics.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet")).toEqual([]);
+
+    const partsOnly = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), { ...fleetOnly, permissions: [PERMISSIONS.METRICS_VIEW_ADVANCED] }, NOW, everyTable);
+    expect(partsOnly.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet").map((i) => i.key)).toEqual(["fleet:prod:parts:shop.orders", "fleet:prod:parts:finance.salaries"]);
+  });
+
+  it("names only the tables the viewer's data access rules show, and never the lagging replica", async () => {
+    const asked: Array<[string, string, string[]]> = [];
+    const shopOnly: VisibleTables = async (connectionId, database, tables) => {
+      asked.push([connectionId, database, tables]);
+      return database === "shop" ? tables : [];
+    };
+    const briefing = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), monitoring, NOW, shopOnly);
+    expect(briefing.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet").map((i) => i.key)).toEqual(["fleet:prod:replication", "fleet:prod:parts:shop.orders"]);
+    expect(JSON.stringify(briefing)).not.toContain("salaries");
+    // Only tables past a threshold are asked about, on the connection they belong to.
+    expect(asked).toEqual([["prod", "shop", ["orders"]], ["prod", "finance", ["salaries"]]]);
+  });
+
+  it("names no table when no rule is supplied or the rule cannot be read", async () => {
+    const byDefault = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), monitoring, NOW);
+    expect(byDefault.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet").map((i) => i.key)).toEqual(["fleet:prod:replication"]);
+
+    const broken = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), monitoring, NOW, async () => {
+      throw new Error("rules unavailable");
+    });
+    expect(JSON.stringify(broken)).not.toContain("orders");
+    expect(broken.unavailable).toContain("parts pressure");
+  });
+
+  it("shows a super admin everything", async () => {
+    const briefing = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts)])), { id: "root", permissions: [], superAdmin: true }, NOW, everyTable);
+    expect(briefing.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet")).toHaveLength(3);
+  });
+
+  it("drops conditions on a connection the viewer does not list", async () => {
+    const briefing = await buildBriefing(fakeApi(routes([snapshot("other", sick, parts)])), monitoring, NOW, everyTable);
+    expect(JSON.stringify(briefing)).not.toContain("orders");
+    expect(briefing.connections.every((c) => c.items.every((i) => i.kind !== "fleet"))).toBe(true);
+  });
+
+  it("reads nothing from a stale, failed or poller-off snapshot", async () => {
+    const stale = await buildBriefing(fakeApi(routes([snapshot("prod", sick, parts, 3_600_000)])), monitoring, NOW, everyTable);
+    expect(stale.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet")).toEqual([]);
+
+    const failedParts = { connectionId: "prod", capturedAt: (NOW - 30_000) / 1000, metrics: { summary: { data: [{}], error: null }, parts_pressure: { data: parts, error: "Code: 60" } } };
+    const failed = await buildBriefing(fakeApi(routes([failedParts])), monitoring, NOW, everyTable);
+    expect(failed.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet")).toEqual([]);
+
+    const off = await buildBriefing(fakeApi({ ...base, "/api/fleet/snapshots": { workerEnabled: false, connections: [snapshot("prod", sick, parts)] } }), monitoring, NOW, everyTable);
+    expect(off.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet")).toEqual([]);
+  });
+
+  it("lists at most three tables per connection", async () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ database: "shop", table: `t${i}`, max_parts_in_partition: 3000 + i, parts_threshold: 3000, net_parts_per_min: 0, eta_minutes: -1 }));
+    const briefing = await buildBriefing(fakeApi(routes([snapshot("prod", {}, many)])), monitoring, NOW, everyTable);
+    expect(briefing.connections.flatMap((c) => c.items).filter((i) => i.kind === "fleet").map((i) => i.key)).toEqual(["fleet:prod:parts:shop.t7", "fleet:prod:parts:shop.t6", "fleet:prod:parts:shop.t5"]);
   });
 });

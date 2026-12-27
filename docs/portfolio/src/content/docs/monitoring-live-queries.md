@@ -39,7 +39,7 @@ Default triage flow:
 
 Every kill lands in the [audit log](/docs/audit-log/).
 
-A `KILL QUERY` typed in the SQL editor can target anyone's query, so it needs `live_queries:kill_all`. With `live_queries:kill` alone, stop your own queries from this page or with the editor's Stop button.
+A `KILL QUERY` typed in the SQL editor can target anyone's query, so it needs `live_queries:kill_all`. With `live_queries:kill` alone, stop your own queries from this page or with the editor's Stop button. Stopping a query that another ClickHouse user started also needs the `KILL QUERY` grant on the connection's ClickHouse login; when it is missing, CHouse UI says so and names the grant to give.
 
 ## Who is running what
 

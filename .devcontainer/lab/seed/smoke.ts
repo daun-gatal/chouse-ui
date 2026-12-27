@@ -1,6 +1,7 @@
 // The lab's smoke check, run by CI (.github/workflows/lab.yml) after the
 // loader: `docker compose run --rm seed /lab/smoke.ts`. It checks what a
-// visitor depends on, through the same API the browser uses. Prints a JSON
+// visitor depends on, through the same API the browser uses, and that the
+// lab's scenarios are live in ClickHouse. Prints a JSON
 // report on stdout and exits non-zero when any check fails.
 
 import {
@@ -19,7 +20,8 @@ import {
   stringField,
 } from "./lib.ts";
 import type { FetchLike, LabConfig, StepResult } from "./lib.ts";
-import { CURRENCY_PROMISE, FRESHNESS_PROMISE, SAVED_QUERIES, SHOP_DASHBOARD, TEAM } from "./showcase.ts";
+import { PARTS_TO_DELAY_INSERT, PARTS_TO_THROW_INSERT, READ_ONLY_SERVER, READ_ONLY_USER, STUCK_MUTATIONS } from "./scenarios.ts";
+import { ALERT_CHANNEL, CURRENCY_PROMISE, DASHBOARD_TEMPLATES, FRESHNESS_PROMISE, SAVED_QUERIES, SHOP_DASHBOARD, TEAM } from "./showcase.ts";
 
 const SLOW_QUERY_WAIT_MS = 180_000;
 const POLL_MS = 5_000;
@@ -97,7 +99,34 @@ export async function checkSlowQuery(cfg: LabConfig, fetchImpl: FetchLike, waitM
   }
 }
 
-/** The example content is there: teammates, saved queries, the shop dashboard and both data-health promises. */
+/**
+ * The scenarios are live on the default server: the tiny-batch table sits
+ * between its delay and reject thresholds, and the mutations are stuck on one
+ * part. The read-only login exists on its server. The table needs about a
+ * minute of the load loop to fill, so this waits for it.
+ */
+export async function checkScenarios(cfg: LabConfig, fetchImpl: FetchLike, waitMs = SLOW_QUERY_WAIT_MS, pollMs = POLL_MS): Promise<string> {
+  const stuck = (await clickhouseQuery(cfg, "SELECT count(), uniqExact(latest_failed_part) FROM system.mutations WHERE database = 'shop' AND table = 'returns' AND NOT is_done AND latest_failed_part != ''", fetchImpl)).trim();
+  if (stuck !== `${STUCK_MUTATIONS.length}\t1`) throw new Error(`expected ${STUCK_MUTATIONS.length} unfinished mutations on one failed part, got "${stuck}"`);
+  const readers = (await clickhouseQuery(cfg, `SELECT count() FROM system.users WHERE name = '${READ_ONLY_USER}'`, fetchImpl, undefined, READ_ONLY_SERVER)).trim();
+  if (readers !== "1") throw new Error(`the ${READ_ONLY_USER} login is missing on ClickHouse ${READ_ONLY_SERVER.version}`);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const parts = Number(
+      (await clickhouseQuery(
+        cfg,
+        "SELECT max(parts) FROM (SELECT count() AS parts FROM system.parts WHERE database = 'shop' AND table = 'page_events' AND active GROUP BY partition_id)",
+        fetchImpl,
+      )).trim(),
+    );
+    if (parts >= PARTS_TO_THROW_INSERT) throw new Error(`shop.page_events reached ${parts} parts in one partition; inserts are being rejected`);
+    if (parts > PARTS_TO_DELAY_INSERT) return `${STUCK_MUTATIONS.length} mutations stuck on one part; shop.page_events at ${parts} parts in one partition (delays above ${PARTS_TO_DELAY_INSERT})`;
+    if (Date.now() >= deadline) throw new Error(`shop.page_events stayed at ${parts} parts within ${Math.round(waitMs / 1000)} s; is the load-26-5 service running?`);
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+/** The example content is there: teammates, saved queries, the dashboards, the alert channel and both data-health promises. */
 export async function checkShowcase(api: ChouseApi): Promise<string> {
   const missing: string[] = [];
   const users = arrayField(await api.request("GET", "/api/rbac/users"), "users").map((u) => stringField(u, "username"));
@@ -106,11 +135,14 @@ export async function checkShowcase(api: ChouseApi): Promise<string> {
   const savedNames = (Array.isArray(saved) ? saved : []).map((q) => stringField(q, "name"));
   for (const q of SAVED_QUERIES) if (!savedNames.includes(q.name)) missing.push(`saved query "${q.name}"`);
   const dashboards = await api.request("GET", "/api/dashboards");
-  if (!(Array.isArray(dashboards) ? dashboards : []).some((d) => stringField(d, "title") === SHOP_DASHBOARD)) missing.push(`dashboard "${SHOP_DASHBOARD}"`);
+  const titles = (Array.isArray(dashboards) ? dashboards : []).map((d) => stringField(d, "title"));
+  for (const title of [...DASHBOARD_TEMPLATES.map((t) => t.title), SHOP_DASHBOARD]) if (!titles.includes(title)) missing.push(`dashboard "${title}"`);
+  const channels = await api.request("GET", "/api/alerting/channels");
+  if (!(Array.isArray(channels) ? channels : []).some((c) => stringField(c, "name") === ALERT_CHANNEL)) missing.push(`alert channel "${ALERT_CHANNEL}"`);
   const promises = arrayField(await api.request("GET", "/api/data-health"), "promises").map((p) => stringField(p, "name"));
   for (const name of [FRESHNESS_PROMISE, CURRENCY_PROMISE]) if (!promises.includes(name)) missing.push(`promise "${name}"`);
   if (missing.length > 0) throw new Error(`missing ${missing.join(", ")}`);
-  return "teammates, saved queries, dashboards and data-health promises present";
+  return "teammates, saved queries, dashboards, alert channel and data-health promises present";
 }
 
 /** An analyst reads the sample shop but is refused the finance table outside her data access policy. */
@@ -174,6 +206,7 @@ export async function runSmoke(env: Record<string, string | undefined>, fetchImp
     checks.push(await runStep("showcase", () => checkShowcase(api)));
   }
   checks.push(await runStep("slow query", () => checkSlowQuery(cfg, fetchImpl)));
+  checks.push(await runStep("scenarios", () => checkScenarios(cfg, fetchImpl)));
   return { ok: checks.every((c) => c.ok), checks };
 }
 

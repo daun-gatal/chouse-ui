@@ -44,10 +44,12 @@ mock.module("../rbac/services/connections", () => ({
 }));
 
 const mockUserHasPermission = mock();
+const mockAuditLog = mock(() => Promise.resolve());
 
 mock.module("../rbac/services/rbac", () => ({
     userHasPermission: mockUserHasPermission,
     createAuditLog: mock(() => Promise.resolve()),
+    createAuditLogWithContext: mockAuditLog,
     getUserById: mock((id: string) => {
         if (id === "user1") return Promise.resolve({ username: "alice" });
         if (id === "user2") return Promise.resolve({ username: "bob" });
@@ -79,7 +81,8 @@ mock.module("../rbac/middleware/rbacAuth", () => ({
     getClientIp: mock(() => "127.0.0.1"),
 }));
 
-import liveQueriesRoutes from "./live-queries";
+import liveQueriesRoutes, { killGrantError } from "./live-queries";
+import { classifiedAppError, classifyClickHouseError } from "../services/chExecutor/errors";
 import { errorHandler } from "../middleware/error";
 
 describe("Live Queries Routes", () => {
@@ -91,6 +94,7 @@ describe("Live Queries Routes", () => {
         app.route("/live-queries", liveQueriesRoutes);
 
         mockExecuteQuery.mockReset();
+        mockAuditLog.mockClear();
         mockClose.mockClear();
         mockPing.mockResolvedValue(true);
         mockUserHasPermission.mockResolvedValue(false);
@@ -457,6 +461,58 @@ describe("Live Queries Routes", () => {
 
             expect(res.status).toBe(403);
             expect(mockExecuteQuery.mock.calls.some(([sql]) => String(sql).includes("KILL QUERY"))).toBe(false);
+        });
+
+        // What the service throws for ClickHouse's own refusal, as read on 23.8 and 25.8.
+        const killRefused = (): Error => {
+            const classified = classifyClickHouseError(Object.assign(new Error("User svc attempts to kill query created by etl. "), { code: "497", type: "ACCESS_DENIED" }), { mode: "shared", login: "svc" });
+            if (!classified) throw new Error("expected a grant error");
+            return classifiedAppError(classified);
+        };
+        const runningAs = (user: string, owner: string): { data: unknown[]; meta: unknown[]; statistics: object; rows: number } => ({
+            data: [{ query_id: "query-ext", user, query: "INSERT INTO t SELECT 1", elapsed_seconds: 2, log_comment_json: JSON.stringify({ rbac_user_id: owner }) }],
+            meta: [], statistics: {}, rows: 1,
+        });
+
+        it("says which grant is missing when ClickHouse refuses to stop another ClickHouse user's query", async () => {
+            mockExecuteQuery.mockResolvedValueOnce(runningAs("etl", "")).mockRejectedValueOnce(killRefused());
+
+            const res = await killRequest("query-ext");
+
+            expect(res.status).toBe(403);
+            const body = await res.json();
+            expect(body.success).toBe(false);
+            expect(body.error.code).toBe("CLICKHOUSE_ACCESS_DENIED");
+            expect(body.error.message).toContain("GRANT KILL QUERY ON *.* TO svc");
+            expect(body.error.message).toContain("etl");
+            expect(body.error.message).not.toContain("killed successfully");
+            // Audited as a failed attempt, with the reason.
+            expect(mockAuditLog).toHaveBeenCalledTimes(1);
+            const audit = mockAuditLog.mock.calls[0] as unknown as [unknown, string, string, { status: string; details: { error: string } }];
+            expect(audit[3].status).toBe("failure");
+            expect(audit[3].details.error).toContain("GRANT KILL QUERY");
+        });
+
+        it("stops a query the connection's own ClickHouse user started, with no KILL QUERY grant", async () => {
+            // ClickHouse lets a user stop its own queries; the kill answers without an error.
+            mockExecuteQuery.mockResolvedValueOnce(runningAs("svc", "user2")).mockResolvedValueOnce({ data: [], meta: [], statistics: {}, rows: 0 });
+
+            const res = await killRequest("query-ext");
+
+            expect(res.status).toBe(200);
+            expect((await res.json()).data.message).toContain("killed");
+            const audit = mockAuditLog.mock.calls[0] as unknown as [unknown, string, string, { status: string }];
+            expect(audit[3].status).toBe("success");
+        });
+
+        it("leaves any other ClickHouse refusal or failure as it was", async () => {
+            const other = classifyClickHouseError(Object.assign(new Error("svc: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(query_id, user, query) ON system.processes. "), { code: "497" }), { mode: "shared" });
+            expect(other && killGrantError(classifiedAppError(other))).toBeNull();
+            expect(killGrantError(new Error("User a attempts to kill query created by b. "))).toBeNull();
+
+            mockExecuteQuery.mockResolvedValueOnce(runningAs("etl", "")).mockRejectedValueOnce(new Error("socket hang up"));
+            const res = await killRequest("query-ext");
+            expect(res.status).toBe(500);
         });
 
         it("still sends the kill for a kill_all holder when the query is no longer listed", async () => {

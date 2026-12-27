@@ -2,8 +2,9 @@ import { Hono, Context } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { AppError } from "../types";
-import { accessDeniedError, checkedOf, validateQueryAccess } from "../middleware/dataAccess";
-import { makeQueryId, personActor } from "../services/chExecutor";
+import { randomUUID } from "node:crypto";
+import { accessDeniedError, checkedOf, validateQueryAccess, type QueryAccessResult } from "../middleware/dataAccess";
+import { makeQueryId, personActor, type CheckedStatement } from "../services/chExecutor";
 import { ClickHouseService, personMessage } from "../services/clickhouse";
 import {
   connectionContextMiddleware,
@@ -14,7 +15,10 @@ import { userHasPermission } from "../rbac/services/rbac";
 import { AUDIT_ACTIONS, PERMISSIONS } from "../rbac/schema/base";
 import { getClientIp } from "../rbac/middleware/rbacAuth";
 import { requestLogger } from "../utils/logger";
+import { quoteStringLiteral } from "../utils/sqlIdentifier";
 import { enforceSchemaPreflight } from "../middleware/schemaPreflight";
+import { EXPORT_FORMATS, EXPORT_LIMITS, exportContentType, exportStream } from "./queryExport";
+import { exportRefusalMessage, exportSlots } from "./exportSlots";
 import { AGENT_RECORDED_HEADER, agentContextFor, governAgentQuery, recordAgentQuery, type AgentContext, type GovernanceResult } from "../services/agents/governance";
 
 export type Variables = ConnectionContextVariables;
@@ -195,30 +199,31 @@ function agentBlocked(c: Context<{ Variables: Variables }>, governance: Governan
   }, 403);
 }
 
+/** A statement that passed every gate a typed statement has to pass, ready for the executor. */
+interface PreparedStatement {
+  statement: CheckedStatement;
+  statementType: QueryAccessResult["statementType"];
+  agent: AgentContext | null;
+  governance: GovernanceResult | null;
+  connectionId: string | undefined;
+}
+
 /**
- * Execute query with validation and audit logging
+ * The gates every route that runs typed text shares (`/execute`,
+ * `/execute-stream`, `/export`): the access check on exactly this text
+ * (ADR 0030), the schema preflight, and agent governance. Returns the refusal
+ * to send, or the checked statement.
  */
-async function executeQueryWithValidation(
-  c: Context<{ Variables: Variables }>,
-  sql: string,
-  format: 'JSON' | 'JSONEachRow' | 'CSV' | 'TabSeparated',
-  operationType: string,
-  queryId?: string,
-  maxResultRows?: number
-) {
+async function prepareStatement(c: Context<{ Variables: Variables }>, sql: string): Promise<Response | PreparedStatement> {
   const service = c.get("service");
   const session = c.get("session");
-  const rbacUserId = c.get("rbacUserId");
-  const isRbacAdmin = c.get("isRbacAdmin");
-  const rbacPermissions = c.get("rbacPermissions");
   const connectionId = session?.rbacConnectionId || c.get("rbacConnectionId");
   const defaultDatabase = session?.connectionConfig?.database;
 
-  // Validate access before execution (ADR 0030: ClickHouse parses exactly this text).
   const accessCheck = await validateQueryAccess({
-    userId: rbacUserId,
-    isAdmin: isRbacAdmin,
-    permissions: rbacPermissions,
+    userId: c.get("rbacUserId"),
+    isAdmin: c.get("isRbacAdmin"),
+    permissions: c.get("rbacPermissions"),
     sql,
     connectionId,
   });
@@ -244,9 +249,30 @@ async function executeQueryWithValidation(
   if (governance) c.header(AGENT_RECORDED_HEADER, "1");
   if (agent && governance?.decision.decision === "block") return agentBlocked(c, governance);
 
+  return { statement: checkedOf(accessCheck), statementType: accessCheck.statementType, agent, governance, connectionId };
+}
+
+/**
+ * Execute query with validation and audit logging
+ */
+async function executeQueryWithValidation(
+  c: Context<{ Variables: Variables }>,
+  sql: string,
+  format: 'JSON' | 'JSONEachRow' | 'CSV' | 'TabSeparated',
+  operationType: string,
+  queryId?: string,
+  maxResultRows?: number
+) {
+  const service = c.get("service");
+  const rbacUserId = c.get("rbacUserId");
+
+  const prepared = await prepareStatement(c, sql);
+  if (prepared instanceof Response) return prepared;
+  const { statement, agent, governance, connectionId } = prepared;
+
   let result;
   try {
-    result = await service.executeChecked(checkedOf(accessCheck), format, queryId, maxResultRows);
+    result = await service.executeChecked(statement, format, queryId, maxResultRows);
   } catch (error) {
     if (agent && governance) await recordAgentQuery(agent, governance, sql, "error", 0, error instanceof Error ? error.message : String(error));
     throw error;
@@ -352,42 +378,13 @@ query.post("/execute-stream", zValidator("json", QueryRequestSchemaWithType), as
   }
 
   const service = c.get("service");
-  const session = c.get("session");
   const rbacUserId = c.get("rbacUserId");
-  const isRbacAdmin = c.get("isRbacAdmin");
-  const rbacPermissions = c.get("rbacPermissions");
-  const connectionId = session?.rbacConnectionId || c.get("rbacConnectionId");
-  const defaultDatabase = session?.connectionConfig?.database;
 
-  // RBAC access check — same as /execute
-  const accessCheck = await validateQueryAccess({
-    userId: rbacUserId,
-    isAdmin: isRbacAdmin,
-    permissions: rbacPermissions,
-    sql,
-    connectionId,
-  });
-
-  if (!accessCheck.allowed) {
-    return c.json({
-      success: false,
-      error: {
-        code: accessCheck.code ?? "FORBIDDEN",
-        message: accessCheck.reason || "Access denied to one or more tables in query",
-      },
-    }, accessCheck.status ?? 403);
-  }
-
-  const preflight = await enforceSchemaPreflight(c, connectionId, sql, defaultDatabase);
-  if (preflight) return preflight;
-
-  const agent = agentContext(c, connectionId);
-  const governance = agent ? await governAgentQuery(agent, sql, service) : null;
-  if (governance) c.header(AGENT_RECORDED_HEADER, "1");
-  if (agent && governance?.decision.decision === "block") return agentBlocked(c, governance);
+  // Access check, schema preflight and agent governance: the same gates as /execute.
+  const prepared = await prepareStatement(c, sql);
+  if (prepared instanceof Response) return prepared;
+  const { statement, agent, governance, connectionId } = prepared;
   if (agent && governance) await recordAgentQuery(agent, governance, sql, "ok", 0);
-
-  const statement = checkedOf(accessCheck);
 
   // Audit log (best-effort, mirrors /execute)
   const logQueryId = queryId || `query_${Date.now()}_${Math.random().toString(36).substring(7)}`;
@@ -439,6 +436,109 @@ query.post("/execute-stream", zValidator("json", QueryRequestSchemaWithType), as
       ...(governance ? { [AGENT_RECORDED_HEADER]: "1" } : {}),
     },
   });
+});
+
+const ExportRequestSchema = z.object({
+  query: z.string().min(1, "Query is required"),
+  format: z.enum(EXPORT_FORMATS).optional().default("csv"),
+}).strict();
+
+/**
+ * POST /query/export
+ * Re-runs a SELECT and streams the whole result as a CSV, TSV or JSON Lines
+ * file (framed, see `queryExport.ts`).
+ *
+ * It is the editor's own run with a different sink: the statement passes
+ * `prepareStatement` (access check on this exact text, preflight, agent
+ * governance), runs as the same checked statement through the same row stream,
+ * and writes the same audit entry. On top of that it accepts only what
+ * ClickHouse parsed as a SELECT, and it is capped by `EXPORT_LIMITS`, which no
+ * request field can raise.
+ */
+query.post("/export", zValidator("json", ExportRequestSchema), async (c) => {
+  const { query: sql, format } = c.req.valid("json");
+  if (!sql.trim()) throw AppError.badRequest("Query is required");
+
+  const service = c.get("service");
+  const rbacUserId = c.get("rbacUserId");
+  const log = requestLogger(c.get("requestId"));
+
+  const prepared = await prepareStatement(c, sql);
+  if (prepared instanceof Response) return prepared;
+  const { statement, statementType, agent, governance, connectionId } = prepared;
+
+  // The kind comes from ClickHouse's parse, never from the text. A shape the parse could not name is refused too.
+  if (statementType !== "select") {
+    throw AppError.badRequest("Only a SELECT can be downloaded as a whole result. Run other statements in the editor and export the loaded rows.");
+  }
+  if (!rbacUserId) throw AppError.unauthorized("RBAC authentication is required. Please login with RBAC credentials.");
+
+  // At most a few downloads at once, for an account and for this pod (`exportSlots.ts`). Taken last, so a refused
+  // statement never holds one, and given back by the stream however the download ends.
+  const slot = exportSlots.acquire(rbacUserId);
+  if (typeof slot !== "function") {
+    throw new AppError(exportRefusalMessage(slot), "TOO_MANY_EXPORTS", "validation", 429);
+  }
+  let streaming = false;
+  try {
+    if (agent && governance) await recordAgentQuery(agent, governance, sql, "ok", 0);
+
+    const nonce = randomUUID();
+    // The id ClickHouse logs the statement under (ADR 0033 §2); the stream confirms it in its first line.
+    let runningId = makeQueryId(personActor(rbacUserId), nonce);
+
+    createAuditLogWithContext(c, AUDIT_ACTIONS.CH_QUERY_EXECUTE, rbacUserId, {
+      resourceType: "query",
+      resourceId: runningId,
+      details: {
+        operationType: "SELECT",
+        query: sql.substring(0, 500),
+        queryLength: sql.length,
+        format: `export:${format}`,
+        connectionId,
+        timestamp: Date.now(),
+      },
+      ipAddress: getClientIp(c),
+      status: "success",
+    }).catch((err: unknown) => {
+      log.error({ module: "Query", err: err instanceof Error ? err.message : String(err) }, "Failed to create audit log for export");
+    });
+
+    // Stops the statement the way the editor's Stop does: KILL QUERY for this request's own id.
+    const kill = async (): Promise<void> => {
+      try {
+        await service.executeSystemQuery(`KILL QUERY WHERE query_id = ${quoteStringLiteral(runningId)}`, "JSON");
+      } catch (error) {
+        log.warn({ module: "Query", err: error instanceof Error ? error.message : String(error) }, "Failed to stop an export's query");
+      }
+    };
+
+    const body = exportStream({
+      // One row past the cap, so "exactly the cap" and "more than the cap" can be told apart.
+      lines: service.streamQueryRows(statement, nonce, EXPORT_LIMITS.maxRows + 1),
+      format,
+      onQueryId: (queryId) => {
+        runningId = queryId;
+      },
+      kill,
+      describeError: (error) => personMessage(error, service.identityMode),
+      onSettled: slot,
+    });
+
+    streaming = true;
+    return new Response(body, {
+      headers: {
+        "Content-Type": "application/x-ndjson",
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
+        "X-Export-Content-Type": exportContentType(format),
+        ...(governance ? { [AGENT_RECORDED_HEADER]: "1" } : {}),
+      },
+    });
+  } finally {
+    // Until the stream exists nothing else would give the slot back.
+    if (!streaming) slot();
+  }
 });
 
 /**

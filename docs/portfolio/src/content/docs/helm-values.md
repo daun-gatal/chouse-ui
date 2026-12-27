@@ -1,7 +1,7 @@
 ---
 generated: charts/chouse-ui/values.yaml (via the chart README)
 ---
-Every value of the `chouse-ui` Helm chart, version **2.1.6**. Installing, topology and upgrades are covered in [Helm chart](/docs/deploy-helm/); this page is the lookup table.
+Every value of the `chouse-ui` Helm chart, version **2.2.0**. Installing, topology and upgrades are covered in [Helm chart](/docs/deploy-helm/); this page is the lookup table.
 
 The app itself is configured through the free-form `config:` value, which the chart renders to a YAML file loaded via `CHOUSE_CONFIG_PATH` — so every key on [Environment variables](/docs/configuration-env/) can go there. Secrets belong in `secrets.*` or an existing Kubernetes secret, not in `config:`.
 
@@ -10,6 +10,13 @@ The app itself is configured through the free-form `config:` value, which the ch
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `affinity` | `object` | `{}` | Affinity for all pods. |
+
+## audit
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `audit.logStdout` | `bool` | `false` | Also write every audit event to stdout as one JSON line with `"audit": true` (`AUDIT_LOG_STDOUT`, app default false), so a log shipper can forward audit events. Lines are written at `info` whatever the log level is; the RBAC database stays the record. Do not also set `audit.log_stdout` under `config:`. |
+| `audit.logStdoutPii` | `bool` | `false` | With `audit.logStdout`, also put the actor's email address and IP address on each audit line (`AUDIT_LOG_STDOUT_PII`, app default false: both fields are `null`). The account id and username are always there. Do not also set `audit.log_stdout_pii` under `config:`. |
 
 ## autoscaling
 

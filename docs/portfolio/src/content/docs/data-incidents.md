@@ -27,7 +27,7 @@ A fix is one action from a closed **remediation catalog**. Nothing outside it ca
 
 | Area | Actions |
 | --- | --- |
-| Queries & jobs | Kill a query · pause, resume or delay a scheduled job |
+| Queries & jobs | Kill a query · kill a mutation · pause, resume or delay a scheduled job |
 | Settings | Set one setting on a user, role or settings profile |
 | Tables | Optimize a partition · restart a replica · add a skip index · change a TTL · change a column codec |
 | Pipelines | Restart an engine table (detach/attach) · reload a dictionary · refresh a view · flush a `Distributed` table |

@@ -39,6 +39,21 @@ export function pivotDisks(history: Capacity["history"]): { rows: Array<Record<s
   return { rows: [...byDay.values()].sort((a, b) => a.day - b.day), keys };
 }
 
+type Cost = NonNullable<Capacity["cost"]>;
+
+/** How a consumer's cost is worked out, with the configured rates. */
+export function costFormula(cost: Pick<Cost, "currency" | "perTibRead" | "perCpuHour">): string {
+  return `TiB read × ${cost.perTibRead} + CPU-hours × ${cost.perCpuHour} · ${cost.currency}`;
+}
+
+/** What a consumer used: bytes read, and CPU hours when the server reports them. */
+export function consumerUsage(consumer: Pick<Cost["byConsumer"][number], "readBytes" | "cpuHours">): string {
+  const read = `${formatBytes(consumer.readBytes)} read`;
+  const { cpuHours } = consumer;
+  if (typeof cpuHours !== "number" || !Number.isFinite(cpuHours)) return read;
+  return `${read} · ${cpuHours > 0 && cpuHours < 0.1 ? "<0.1" : cpuHours.toFixed(1)} CPU-h`;
+}
+
 function CodecTrialDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }): ReactElement {
   const start = useStartCodecTrial();
   const [form, setForm] = useState({ database: "", table: "", column: "", candidateCodec: "ZSTD(3)" });
@@ -76,7 +91,7 @@ function CodecTrialDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   );
 }
 
-function CostRatesDialog({ cost, open, onOpenChange }: { cost: NonNullable<Capacity["cost"]>; open: boolean; onOpenChange: (open: boolean) => void }): ReactElement {
+function CostRatesDialog({ cost, open, onOpenChange }: { cost: Cost; open: boolean; onOpenChange: (open: boolean) => void }): ReactElement {
   const save = useSetCostRates();
   const [currency, setCurrency] = useState(cost.currency);
   const [perTib, setPerTib] = useState(String(cost.perTibRead));
@@ -215,16 +230,16 @@ export function CapacityView({ refreshKey }: { refreshKey?: number }): ReactElem
       </div>
 
       {data.cost && (
-        <Panel title="Cost by consumer · 30d" meta={`TiB read × ${data.cost.perTibRead} ${data.cost.currency}`} actions={canRates ? <Button variant="outline" className="h-8 rounded-xs text-[11px]" onClick={() => setRatesOpen(true)}>Cost rates</Button> : undefined}>
-          {data.cost.byConsumer.length === 0 ? <EmptyState title="No reads attributed yet" /> : (
+        <Panel title="Cost by consumer · 30d" meta={costFormula(data.cost)} actions={canRates ? <Button variant="outline" className="h-8 rounded-xs text-[11px]" onClick={() => setRatesOpen(true)}>Cost rates</Button> : undefined}>
+          {data.cost.byConsumer.length === 0 ? <EmptyState title="No usage attributed yet" /> : (
             <div className="space-y-2">
               {data.cost.byConsumer.map((c) => {
                 const max = data.cost?.byConsumer[0]?.readBytes || 1;
                 return (
-                  <div key={`${c.kind}:${c.id}`} className="grid grid-cols-[220px_1fr_120px] items-center gap-3">
+                  <div key={`${c.kind}:${c.id}`} className="grid grid-cols-[220px_1fr_auto] items-center gap-3">
                     <span className="truncate text-[12px] text-paper" title={c.label ?? c.id}><span className="text-paper-muted">{humanize(c.kind)} ·</span> {c.label ?? c.id}</span>
                     <RatioBar ratio={c.readBytes / max} tone={c.kind === "agent" ? "brand" : "muted"} label={`${c.kind} ${c.label ?? c.id} bytes read`} />
-                    <span className="text-right font-mono text-[11px] text-paper-muted">{formatBytes(c.readBytes)} · {c.cost.toFixed(2)} {data.cost?.currency}</span>
+                    <span className="whitespace-nowrap text-right font-mono text-[11px] text-paper-muted">{consumerUsage(c)} · {c.cost.toFixed(2)} {data.cost?.currency}</span>
                   </div>
                 );
               })}

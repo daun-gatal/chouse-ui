@@ -29,6 +29,7 @@ import {
   useFleetHistory,
   nodeSeries,
 } from "@/hooks/useFleetMetrics";
+import FleetAttentionStrip from "@/features/fleet/components/FleetAttentionStrip";
 import FleetCard from "@/features/fleet/components/FleetCard";
 import FleetRow, { FleetListHeader } from "@/features/fleet/components/FleetRow";
 import FleetTrendPanel from "@/features/fleet/components/FleetTrendPanel";
@@ -215,6 +216,8 @@ export default function FleetPage() {
           <FleetEmptyState />
         ) : (
           <>
+            <FleetAttentionStrip />
+
             {/* Sort / filter toolbar — shown for 2+ nodes (pointless with a
                 single node). */}
             {connections.length > 1 && (

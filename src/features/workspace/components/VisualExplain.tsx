@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { ExplainPlanNode, ExplainResult, getNodeCategory, getNodeStyle, NodeCategory, NODE_STYLES } from '@/types/explain';
 import ExplainInfoHeader from './ExplainInfoHeader';
+import { ExplainDatasetLink } from './ExplainDatasetLink';
 
 interface VisualExplainProps {
     plan: ExplainResult | null;
@@ -340,6 +341,7 @@ const ExplainNodeComponent = ({ data }: { data: { label: string; type: string; d
                             );
                         })}
                     </div>
+                    <ExplainDatasetLink type={data.type} details={data.details} />
                 </div>
             )}
             <Handle type="source" position={Position.Bottom} className="!bg-ink-500" />

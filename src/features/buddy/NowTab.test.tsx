@@ -65,6 +65,8 @@ describe("NowTab", () => {
     expect(itemPath(item("j", { kind: "schedule", ref: { type: "job", id: "j 1" } }))).toBe("/data/scheduled-queries/jobs?job=j%201");
     expect(itemPath(item("c", { kind: "connection", ref: null }))).toBe("/fleet");
     expect(itemPath(item("a", { kind: "approval", ref: { type: "action", id: "a" } }))).toBeNull();
+    expect(itemPath(item("r", { kind: "fleet", ref: { type: "monitoring", view: "cluster" } }))).toBe("/monitoring/cluster");
+    expect(itemPath(item("p", { kind: "fleet", ref: { type: "monitoring", view: "parts_pressure" } }))).toBe("/monitoring/metrics?guide=parts");
   });
 
   it("collapses quiet connections and says what it could not include", () => {

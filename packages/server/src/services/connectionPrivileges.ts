@@ -2,7 +2,9 @@
  * What a connection's ClickHouse user must be able to do for every CHouse UI
  * feature to work, and a check that reports what is missing as copyable
  * GRANT statements. Saving a connection requires every required feature to
- * pass; an optional feature (ClickHouse access admin) only warns (ADR 0031).
+ * pass; an optional feature only warns (ADR 0031). On a shared login only
+ * reading is required: stopping queries, changing data and ClickHouse access
+ * admin are optional, so a login that holds SELECT and SHOW alone can be saved.
  *
  * System tables are checked by reading them (`LIMIT 0`), which is exact for
  * grants inherited through roles and for partial revokes. The one exception
@@ -34,6 +36,8 @@ export interface PrivilegeFeature {
   description: string;
   /** Required features block a save when missing; optional ones only warn. */
   required: boolean;
+  /** For an optional feature: what a person cannot do in CHouse UI while it is missing. */
+  withoutIt?: readonly string[];
   systemTables: readonly string[];
   privileges: readonly RequiredPrivilege[];
 }
@@ -90,8 +94,13 @@ export const PRIVILEGE_FEATURES: readonly PrivilegeFeature[] = [
   {
     id: "query_control",
     name: "Query control",
-    description: "Kill running queries",
-    required: true,
+    description: "Stop other ClickHouse users' queries",
+    // A login may always stop its own statements, which on a shared login is
+    // everything CHouse UI sent, so only other users' queries need the grant.
+    required: false,
+    withoutIt: [
+      "Stopping a query that another ClickHouse user started, from Live queries, a typed KILL QUERY, the AI assistant or the MCP kill_query tool",
+    ],
     systemTables: [],
     privileges: [{ privilege: "KILL QUERY", scope: "global" }],
   },
@@ -99,7 +108,16 @@ export const PRIVILEGE_FEATURES: readonly PrivilegeFeature[] = [
     id: "data_editing",
     name: "Data editing",
     description: "Create, import, alter and drop tables",
-    required: true,
+    // A team may hand CHouse UI a login that can only read (issues #422, #426).
+    required: false,
+    withoutIt: [
+      "Creating and dropping databases and tables in the explorer",
+      "The Alter table dialog",
+      "Importing data from a file",
+      "INSERT, ALTER, CREATE, DROP, TRUNCATE and other statements that change data or schema in the SQL editor",
+      "Scheduled queries that write their result to a table",
+      "The AI assistant's and the MCP tools' changes to data or schema",
+    ],
     systemTables: [],
     privileges: [
       { privilege: "CREATE TABLE", scope: "database" },
@@ -115,6 +133,10 @@ export const PRIVILEGE_FEATURES: readonly PrivilegeFeature[] = [
     // Access management lets the user create other users; many teams won't give
     // it to a UI's service account, and nothing else depends on it (ADR 0031).
     required: false,
+    withoutIt: [
+      "The ClickHouse users and ClickHouse roles pages in Admin",
+      "The AI assistant's and the MCP tools' listing and changing of ClickHouse users and roles",
+    ],
     systemTables: ["users", "roles", "grants", "role_grants"],
     privileges: [
       { privilege: "CREATE USER", scope: "global" },
@@ -161,6 +183,8 @@ export interface PrivilegeFeatureReport {
   errors: string[];
   /** One GRANT statement per line, ready to run. */
   grants: string[];
+  /** For an optional feature: what a person cannot do in CHouse UI while it is missing. */
+  withoutIt?: string[];
   /**
    * On a connection that is not `shared` (ADR 0033 §5): who must hold this
    * feature's privileges. `system_role` is checked here; `mapped_role` comes
@@ -196,6 +220,19 @@ export interface PrivilegeReport {
    * default one.
    */
   otherDatabases: OtherDatabasesReport;
+  /**
+   * The `readonly` setting of the checked login's profile: 0, 1 or 2, or null
+   * when it could not be read. Information only, never blocks.
+   */
+  profileReadOnly: number | null;
+  /** What a read-only profile means for this connection, in plain words. Absent when the profile is not read-only. */
+  profileNote?: string;
+  /**
+   * On a shared login: a script that creates a role holding only what saving
+   * requires and grants it to the user. Absent on the other kinds, where the
+   * setup scripts of the kind create the roles.
+   */
+  readOnlyRoleScript?: string;
 }
 
 /** What the user can do in one database other than the connection's default. */
@@ -605,13 +642,73 @@ const IDENTITY_DIRECTORY_FEATURE: Record<string, PrivilegeFeature | undefined> =
   },
 };
 
+/**
+ * Features a kind with a system role still requires though a shared login does
+ * not. There the system role stops statements for every person, each of whom
+ * runs under their own role or user, so none of them is the role's own.
+ */
+const REQUIRED_ON_SYSTEM_ROLE: ReadonlySet<PrivilegeFeatureId> = new Set(["query_control"]);
+
 function featuresForCheck(ceiling?: PrivilegeCheckInput["ceiling"]): readonly PrivilegeFeature[] {
   if (!ceiling) return PRIVILEGE_FEATURES;
   const directory = IDENTITY_DIRECTORY_FEATURE[ceiling.kind];
   if (!directory) return PRIVILEGE_FEATURES;
-  const insertAt = PRIVILEGE_FEATURES.findIndex((f) => f.id === "data_editing");
-  if (insertAt === -1) return [...PRIVILEGE_FEATURES, directory];
-  return [...PRIVILEGE_FEATURES.slice(0, insertAt), directory, ...PRIVILEGE_FEATURES.slice(insertAt)];
+  const features = PRIVILEGE_FEATURES.map((f) => (REQUIRED_ON_SYSTEM_ROLE.has(f.id) ? { ...f, required: true } : f));
+  const insertAt = features.findIndex((f) => f.id === "data_editing");
+  if (insertAt === -1) return [...features, directory];
+  return [...features.slice(0, insertAt), directory, ...features.slice(insertAt)];
+}
+
+/** The role the generated read-only script creates. */
+const READ_ONLY_ROLE = "chouse_readonly";
+
+/**
+ * A script for a ClickHouse admin: a role that holds exactly what saving a
+ * shared login requires, granted to the user. The comment says what those
+ * grants let everyone on the connection see, since it is more than metadata.
+ */
+export function readOnlyRoleScript(username: string, database: string): string {
+  const role = quoteGrantName(READ_ONLY_ROLE);
+  // The example sits in a comment, which a line break in the name would end.
+  const example = /[\r\n]/.test(database) ? "your_database" : quoteGrantName(database);
+  return [
+    "-- A read-only role for CHouse UI. Run as a ClickHouse admin.",
+    "-- What these grants let people who use this connection see:",
+    "--   system.query_log shows the text of every user's queries",
+    "--   system.part_log exception text can contain data values",
+    "--   system.processes shows other users' running queries",
+    `CREATE ROLE IF NOT EXISTS ${role};`,
+    `GRANT SELECT ON system.* TO ${role};`,
+    `GRANT SHOW ON *.* TO ${role};`,
+    "-- Older servers (seen on 23.8) read system.settings_profile_elements only with this:",
+    `GRANT SHOW SETTINGS PROFILES ON *.* TO ${role};`,
+    `GRANT ${role} TO ${quoteGrantName(username)};`,
+    "-- To let people query a database's tables, grant it too, for example:",
+    `-- GRANT SELECT ON ${example}.* TO ${role};`,
+  ].join("\n");
+}
+
+/** The `readonly` setting of the login's profile. `getSetting` needs no grant; a failure leaves it unknown. */
+async function loadProfileReadOnly(client: ChExecutor): Promise<number | null> {
+  try {
+    const [value] = await textRows(client, "SELECT getSetting('readonly')");
+    const level = Number(value);
+    return Number.isInteger(level) && level >= 0 && level <= 2 ? level : null;
+  } catch {
+    // Information only: a failure here must not fail the check.
+    return null;
+  }
+}
+
+/** What a read-only profile means, for the report. */
+export function profileReadOnlyNote(level: number | null): string | undefined {
+  if (level === 1) {
+    return "This login is read-only at the profile level (readonly = 1): CHouse cannot attach its usual limits and tags; attribution uses query ids. CHouse keeps the time limit and the result's row and size limits itself. Limits on how much a statement may read or how much memory it may use (max_rows_to_read, max_bytes_to_read, max_memory_usage) are not applied unless the login's settings profile sets them. ClickHouse refuses statements that change data, whatever is granted. With readonly = 2 the login stays read-only and CHouse can attach all of them.";
+  }
+  if (level === 2) {
+    return "This login is read-only at the profile level (readonly = 2): ClickHouse refuses statements that change data, whatever is granted.";
+  }
+  return undefined;
 }
 
 /** Which features a kind checks on the system role; the rest are not the login's to hold. */
@@ -636,6 +733,9 @@ export async function checkConnectionPrivileges(client: ChExecutor, input: Privi
   const database = input.database?.trim() || "default";
   const activeFeatures = featuresForCheck(input.ceiling);
   const tables = [...new Set(activeFeatures.flatMap((f) => f.systemTables))];
+  // Asked first and alone: on a `readonly = 1` profile this is where the executor
+  // learns to send without settings, before the checks below run side by side.
+  const profileReadOnly = await loadProfileReadOnly(client);
   const [probes, grantSets, tree, databaseNames] = await Promise.all([
     mapLimit(tables, 8, (table) => probeTable(client, table)),
     loadGrantSets(client),
@@ -683,6 +783,7 @@ export async function checkConnectionPrivileges(client: ChExecutor, input: Privi
       unavailable,
       errors,
       grants: grantStatements(missing, grantee),
+      ...(!feature.required && feature.withoutIt ? { withoutIt: [...feature.withoutIt] } : {}),
       ...(source ? { source } : {}),
     };
   });
@@ -691,6 +792,7 @@ export async function checkConnectionPrivileges(client: ChExecutor, input: Privi
   const optional = features.filter((f) => !f.required);
   const requiredMissing = new Set(required.flatMap((f) => f.missing));
   const requiredGrants = new Set(required.flatMap((f) => f.grants));
+  const profileNote = profileReadOnlyNote(profileReadOnly);
   return {
     ...(input.ceiling ? { kind: input.ceiling.kind } : {}),
     ok: required.every((f) => f.status === "granted"),
@@ -705,6 +807,9 @@ export async function checkConnectionPrivileges(client: ChExecutor, input: Privi
     optionalGrantScript: [...new Set(optional.flatMap((f) => f.grants).filter((g) => !requiredGrants.has(g)))].join("\n"),
     // On a ceiling connection what a person may do in other databases is their mapped role's business.
     otherDatabases: input.ceiling ? { total: null, databases: [], grantScript: "" } : otherDatabasesReport(databaseNames, database, grantSets, tree, input.username),
+    profileReadOnly,
+    ...(profileNote ? { profileNote } : {}),
+    ...(input.ceiling ? {} : { readOnlyRoleScript: readOnlyRoleScript(input.username, database) }),
   };
 }
 

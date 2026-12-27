@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { LOG_FLUSH_LAG_MS, mergeShapeDay, SHAPE_BACKFILL_STEP_DAYS, SHAPE_WINDOW_DAYS, shapePlan } from "./usage";
+import { attributedBytes, attributedCpuSeconds, LOG_FLUSH_LAG_MS, mergeShapeDay, SHAPE_BACKFILL_STEP_DAYS, SHAPE_WINDOW_DAYS, shapePlan, usageReadsQuery, usageRollup, type UsageReadRow } from "./usage";
 
 const DAY = 24 * 3600 * 1000;
 const STEP = SHAPE_BACKFILL_STEP_DAYS * DAY;
@@ -68,5 +68,76 @@ describe("mergeShapeDay", () => {
 
   it("fills a missing sample from the new window", () => {
     expect(mergeShapeDay({ runs: 1, users: 1, p95Ms: 1, readRowsSum: 1, sample: null }, { runs: 1, users: 1, p95Ms: 1, readRowsSum: 1, sample: "SELECT x" }).sample).toBe("SELECT x");
+  });
+});
+
+describe("attributedBytes", () => {
+  const group = (tbl: string, tableCount: number, reads: number, bytes: number): { tbl: string; table_count: number; reads: number; bytes: number } => ({ tbl, table_count: tableCount, reads, bytes });
+
+  it("counts a query that read several tables once in its consumer's total", () => {
+    // One join over two tables that read 3000 bytes, and one single-table query that read 1000:
+    // query_log reports the join's 3000 on both of its tables.
+    const rows = [group("d.a", 2, 1, 3000), group("d.b", 2, 1, 3000), group("d.a", 1, 1, 1000)];
+    const total = rows.reduce((sum, r) => sum + attributedBytes(r), 0);
+    expect(total).toBe(4000);
+  });
+
+  it("gives each table an equal share of a query's bytes", () => {
+    expect(attributedBytes(group("d.a", 2, 1, 3000))).toBe(1500);
+    expect(attributedBytes(group("d.a", 3, 4, 9000))).toBe(3000);
+    expect(attributedBytes(group("d.a", 1, 7, 700))).toBe(700);
+  });
+
+  it("never divides by zero", () => {
+    expect(attributedBytes({ bytes: 500, table_count: 0 })).toBe(500);
+  });
+});
+
+describe("attributedCpuSeconds", () => {
+  it("splits a query's CPU time like its bytes, so a consumer's total counts each query once", () => {
+    // A join over two tables that used 6 CPU seconds, and a single-table query that used 1.
+    const rows = [{ cpu_seconds: 6, table_count: 2 }, { cpu_seconds: 6, table_count: 2 }, { cpu_seconds: 1, table_count: 1 }];
+    expect(rows.reduce((sum, r) => sum + attributedCpuSeconds(r), 0)).toBe(7);
+    expect(attributedCpuSeconds({ cpu_seconds: 9, table_count: 3 })).toBe(3);
+  });
+
+  it("reads a missing or unusable figure as no CPU time", () => {
+    expect(attributedCpuSeconds({ cpu_seconds: 4, table_count: 0 })).toBe(4);
+    expect(attributedCpuSeconds({ cpu_seconds: Number.NaN, table_count: 2 })).toBe(0);
+    // An older row shape without the column.
+    expect(attributedCpuSeconds({ table_count: 1 } as unknown as UsageReadRow)).toBe(0);
+  });
+});
+
+describe("usage reads statement", () => {
+  const query = usageReadsQuery();
+
+  it("reads CPU seconds from ProfileEvents, summed per group and in seconds", () => {
+    expect(query).toContain("sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1e6 AS cpu_seconds");
+  });
+
+  it("keeps the per-table split inputs and the window parameters", () => {
+    expect(query).toContain("length(user_tables) AS table_count");
+    expect(query).toContain("sum(read_bytes) AS bytes");
+    expect(query).toContain("{since:Int64}");
+    expect(query).toContain("{until:Int64}");
+    expect(query).toMatch(/GROUP BY tbl, table_count, /);
+  });
+});
+
+describe("usageRollup", () => {
+  // ClickHouse sends UInt64 as strings in JSON; the row is typed as numbers but arrives like this.
+  const row = { tbl: "shop.order.items", src: "", job_id: "", pat_id: "", rbac_user_id: "u-1", user: "svc", client: "chouse", day_ms: "1800000000000", table_count: "2", reads: "3", bytes: "4096", cpu_seconds: 1.5 } as unknown as UsageReadRow;
+
+  it("maps a query_log group to its rollup row, with the table's share of bytes and CPU", () => {
+    expect(usageRollup(row)).toEqual({
+      database: "shop", table: "order.items", principalKind: "person", principalId: "u-1",
+      day: 1_800_000_000_000, reads: 3, readBytes: 2048, cpuSeconds: 0.75,
+    });
+  });
+
+  it("attributes to a job, and to an outside client by user and client name", () => {
+    expect(usageRollup({ ...row, src: "scheduled_query", job_id: "job-9" })).toMatchObject({ principalKind: "job", principalId: "job-9" });
+    expect(usageRollup({ ...row, rbac_user_id: "", client: "dbt" })).toMatchObject({ principalKind: "client", principalId: "svc|dbt" });
   });
 });

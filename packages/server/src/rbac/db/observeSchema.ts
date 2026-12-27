@@ -637,3 +637,14 @@ export const COLLECTOR_COST_COLUMNS: ReadonlyArray<{ name: string; type: "BIGINT
   { name: "read_bytes", type: "REAL" },
   { name: "query_count", type: "BIGINT" },
 ];
+
+/**
+ * The column 1.79.0 adds to obs_usage_rollups: CPU seconds of the queries a
+ * rollup row counts. Added by ALTER and not in the CREATE TABLE above, so an
+ * upgraded and a fresh database take the same path to it.
+ */
+export const USAGE_CPU_COLUMN: { table: string; name: string; type: (dialect: Dialect) => string } = {
+  table: "obs_usage_rollups",
+  name: "cpu_seconds",
+  type: (dialect) => `${dialect === "sqlite" ? "REAL" : "DOUBLE PRECISION"} NOT NULL DEFAULT 0`,
+};

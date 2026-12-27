@@ -270,11 +270,32 @@ function connectionPrivilegesPage(): string {
 
 What a [connection](/docs/connections/)'s ClickHouse user must be able to do for every CHouse UI feature to work. **Test connection** checks the user against every feature below, and a connection is only saved once every **required** feature passes: **Create** and **Update** run the same check on the server first. Whatever is missing comes back as \`GRANT\` statements you can copy and run as a ClickHouse admin.
 
+On a shared-login connection only the reading features are required, so a ClickHouse user that can only read can be saved. The other features are optional: the connection saves with a warning that lists what won't work.
+
 ## What each feature needs
 
 ${table(["Feature", "Required to save", "Covers", "Read (\`SELECT\`)", "Privileges"], rows)}
 
-${optional.map((f) => `**${f.name}** is optional`).join(", ")}: its privileges let the connection user create other users and hand out grants, which many teams keep away from a UI's service account. Without them the connection still saves, with a warning, and every other feature works; only the [ClickHouse users & roles](/docs/clickhouse-users-roles/) pages fail until you grant them.
+## Optional features
+
+The table above is for a **shared login**, the default [connection kind](/docs/connection-identity/). An optional feature never blocks a save. **Test connection** marks it *Optional* in amber with its own grants to copy, and until they are granted these stop working:
+
+${optional.map((f) => `**${f.name}**\n\n${(f.withoutIt ?? []).map((item) => `- ${item}`).join("\n")}`).join("\n\n")}
+
+A feature that needs a missing grant fails when someone uses it, with a permission error that names the grant ClickHouse asked for. Nothing else is affected.
+
+On a **role-ceiling** or **personal** connection, *Query control* is still required: there the system role stops statements for every person, and each person runs under their own role or user. Those kinds are checked as described on [Connection kinds and the role ceiling](/docs/connection-identity/) and [Personal connections](/docs/personal-connections/).
+
+## A login that can only read
+
+For a shared login, **Test connection** also offers a **Read-only role** script: a role that holds exactly what saving requires (\`SELECT ON system.*\`, \`SHOW ON *.*\` and, for older servers, \`SHOW SETTINGS PROFILES ON *.*\`), granted to the connection's user, with a commented line for letting people query a database. With that role people can browse, monitor and run \`SELECT\` on what you grant; everything in the lists above is off. What those grants let people see, and how to check them, is in [Least-privilege grants for a monitoring login](/docs/guide-monitoring-login-grants/).
+
+When the login's settings profile is read-only, the report says so under **Read-only profile**:
+
+| Profile | What happens |
+| --- | --- |
+| \`readonly = 2\` | Works as usual. ClickHouse refuses every statement that changes data, whatever is granted |
+| \`readonly = 1\` | Works, with limits. ClickHouse refuses every setting sent with a request, so CHouse UI sends this login's requests without them: no \`log_comment\` (statements are still attributed by their query id). CHouse UI keeps the time limit and the result's row and size caps itself, stopping a statement that passes one. Limits on how much a statement may read or use (\`max_rows_to_read\`, \`max_bytes_to_read\`, \`max_memory_usage\`, \`priority\`) are not applied unless the login's settings profile sets them — [the full list](/docs/connections/#a-login-that-can-only-read). Prefer \`readonly = 2\` |
 
 Data editing is checked on the connection's **default database** (\`default\` when none is set). Grant the same on any other database people should be able to change. **Test connection** also lists, for information only, what the user can do in each other database it can see — query all or only some tables, and whether it can change tables — with the \`GRANT\` statements for full access; it never blocks the save.
 

@@ -82,6 +82,12 @@ export interface DashboardDetail {
   lint: Record<string, LintFinding[]>;
   /** Alerts per panel id (counts only, for every viewer). */
   alertCounts: Record<string, number>;
+  /**
+   * Alerts the shipped templates recommend for this dashboard's panels, set up
+   * or not. Absent when a server pod from before this field answers, as
+   * happens during a rolling upgrade: none is offered then.
+   */
+  recommendedAlerts?: RecommendedAlert[];
   scope: ScopeView;
 }
 
@@ -700,6 +706,19 @@ export type ThresholdConfig = AlertCommon & {
 export type BandConfig = AlertCommon & { kind: "outside_band" };
 
 export type AlertConfig = ThresholdConfig | BandConfig;
+
+/**
+ * An alert a shipped template recommends for a panel: the rule without the
+ * variable values, connection and channels, which whoever accepts it supplies.
+ */
+export interface RecommendedAlert {
+  panelId: string;
+  panelTitle: string;
+  templateId: string;
+  name: string;
+  severity: "warning" | "critical";
+  config: Omit<ThresholdConfig, "values">;
+}
 
 export interface AlertInput {
   name: string;

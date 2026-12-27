@@ -8,6 +8,7 @@ import { api } from "./client";
 
 export const ACTION_TYPES = [
   "kill_query",
+  "kill_mutation",
   "pause_scheduled_job",
   "resume_scheduled_job",
   "delay_scheduled_job",

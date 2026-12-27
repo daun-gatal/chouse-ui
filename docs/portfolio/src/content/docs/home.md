@@ -11,7 +11,7 @@ screenshot: home
 
 | You have | You land on |
 | --- | --- |
-| `connections:view` | [Fleet](/docs/fleet/) — every connection at once |
+| `fleet:view` | [Fleet](/docs/fleet/) — every connection at once |
 | Anything else | Home |
 
 You can always switch with the dock.

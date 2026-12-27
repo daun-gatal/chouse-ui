@@ -6,7 +6,7 @@ SQLite (`bun:sqlite`) or PostgreSQL (`postgres`), dialect-agnostic raw-SQL
 helpers, the shared config-generation counter, and the forward-only migration
 chain. `migrations.ts` holds the core chain (`MIGRATIONS`) and the runner;
 feature migrations live in `*Migrations.ts` modules with their DDL in matching
-`*Schema.ts` modules (except `collectorLoadMigrations.ts`, whose DDL is `collectorLoadSchemaStatements` in `observeSchema.ts`), appended to `MIGRATIONS` in order. Core Drizzle tables are
+`*Schema.ts` modules (except `collectorLoadMigrations.ts` and `usageCostMigrations.ts`, whose DDL is `collectorLoadSchemaStatements` and `USAGE_CPU_COLUMN` in `observeSchema.ts`), appended to `MIGRATIONS` in order. Core Drizzle tables are
 in [`../schema/`](../schema/README.md).
 
 ## Interface
@@ -18,9 +18,9 @@ in [`../schema/`](../schema/README.md).
 - `reset.ts`: `[reset.ts:RBAC_TABLES]` (every table a fresh install creates), `[reset.ts:LEGACY_RBAC_TABLES]`, `[reset.ts:dropRbacTables]` (used by `rbac:reset`; drops only those tables, `CASCADE` on PostgreSQL, foreign keys off during the drop on SQLite).
 - `migrations.ts`
   - `[migrations.ts:Migration]` (`version`, `name`, `description`, `up`, optional `down`), `MigrationStatus`, `MigrationResult`.
-  - `[migrations.ts:MIGRATIONS]` - ordered chain; `[migrations.ts:APP_VERSION]` (`'1.78.0'`, the RBAC schema version, not the app release).
+  - `[migrations.ts:MIGRATIONS]` - ordered chain; `[migrations.ts:APP_VERSION]` (`'1.79.0'`, the RBAC schema version, not the app release).
   - `[migrations.ts:runMigrations]` (`{ skipSeed?, through? }`), `[migrations.ts:getMigrationStatus]`, `[migrations.ts:needsUpgrade]`, `[migrations.ts:getCurrentVersion]`, `[migrations.ts:isFirstRun]`.
-- Feature migration arrays appended to `MIGRATIONS`, in order: `OBSERVE_MIGRATIONS` (1.53-1.55, ADR 0016), `AI_REGISTRY_MIGRATIONS` (1.56, ADR 0019), `COLLECTOR_LOAD_MIGRATIONS` (1.57, DDL from `[observeSchema.ts:collectorLoadSchemaStatements]`), `AI_USAGE_MIGRATIONS` (1.58-1.60, ADR 0020), `DASHBOARDS_MIGRATIONS` (1.61, ADR 0021), `AI_GUARDRAILS_MIGRATIONS` (1.62, ADR 0022), `DASHBOARDS_V2_MIGRATIONS` (1.63-1.64, ADR 0023), `AI_PLATFORM_MIGRATIONS` (1.65-1.70, ADR 0024), `AI_ASSISTANT_MIGRATIONS` (1.71-1.73, ADR 0025), `NOTIFY_MIGRATIONS` (1.74, ADR 0026), `MCP_OAUTH_MIGRATIONS` (1.75, ADR 0028) `[migrations.ts:MIGRATIONS]`.
+- Feature migration arrays appended to `MIGRATIONS`, in order: `OBSERVE_MIGRATIONS` (1.53-1.55, ADR 0016), `AI_REGISTRY_MIGRATIONS` (1.56, ADR 0019), `COLLECTOR_LOAD_MIGRATIONS` (1.57, DDL from `[observeSchema.ts:collectorLoadSchemaStatements]`), `AI_USAGE_MIGRATIONS` (1.58-1.60, ADR 0020), `DASHBOARDS_MIGRATIONS` (1.61, ADR 0021), `AI_GUARDRAILS_MIGRATIONS` (1.62, ADR 0022), `DASHBOARDS_V2_MIGRATIONS` (1.63-1.64, ADR 0023), `AI_PLATFORM_MIGRATIONS` (1.65-1.70, ADR 0024), `AI_ASSISTANT_MIGRATIONS` (1.71-1.73, ADR 0025), `NOTIFY_MIGRATIONS` (1.74, ADR 0026), `MCP_OAUTH_MIGRATIONS` (1.75, ADR 0028), `CONNECTION_IDENTITY_MIGRATIONS` (1.76-1.78, ADR 0033), `USAGE_COST_MIGRATIONS` (1.79, `obs_usage_rollups.cpu_seconds` from `[observeSchema.ts:USAGE_CPU_COLUMN]`) `[migrations.ts:MIGRATIONS]`.
 - Schema modules export DDL builders and name lists used by migrations and tests, for example `[observeSchema.ts:observeSchemaStatements]`, `[observeSchema.ts:Dialect]`, `[observeSchema.ts:OBSERVE_TABLE_NAMES]`, `[dashboardsSchema.ts:dashboardsSchemaStatements]`, `[aiRegistrySchema.ts:aiRegistrySchemaStatements]`, `[mcpOAuthSchema.ts:MCP_OAUTH_TABLE_NAMES]`, `[connectionIdentitySchema.ts:CONNECTION_IDENTITY_COLUMNS]`, `[notifySchema.ts:NOTIFY_TABLE_NAMES]`.
 - Data-migration helpers: `[dashboardsV2Migrations.ts:convertStoredDashboard]` (1.63.0 panel/layout conversion), `[notifyMigrations.ts:legacyEventSource]` (alert-event backfill).
 

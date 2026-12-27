@@ -2667,7 +2667,7 @@
             },
             {
               "name": "propose_remediation",
-              "description": "File a remediation proposal for approvers, under the remediation approval rules. params.type is one of: kill_query, pause_scheduled_job, resume_scheduled_job, delay_scheduled_job, set_profile_setting, optimize_partition, restart_replica, add_skip_index, modify_ttl, modify_column_codec, restart_engine_table, reload_dictionary, refresh_view, flush_distributed. It changes nothing by itself; approvers decide in Fixes.",
+              "description": "File a remediation proposal for approvers, under the remediation approval rules. params.type is one of: kill_query, kill_mutation, pause_scheduled_job, resume_scheduled_job, delay_scheduled_job, set_profile_setting, optimize_partition, restart_replica, add_skip_index, modify_ttl, modify_column_codec, restart_engine_table, reload_dictionary, refresh_view, flush_distributed. It changes nothing by itself; approvers decide in Fixes.",
               "schema": {
                 "type": "object",
                 "properties": {
@@ -4152,7 +4152,7 @@
             },
             {
               "name": "propose_remediation",
-              "description": "File a remediation proposal for approvers, under the remediation approval rules. params.type is one of: kill_query, pause_scheduled_job, resume_scheduled_job, delay_scheduled_job, set_profile_setting, optimize_partition, restart_replica, add_skip_index, modify_ttl, modify_column_codec, restart_engine_table, reload_dictionary, refresh_view, flush_distributed. It changes nothing by itself; approvers decide in Fixes.",
+              "description": "File a remediation proposal for approvers, under the remediation approval rules. params.type is one of: kill_query, kill_mutation, pause_scheduled_job, resume_scheduled_job, delay_scheduled_job, set_profile_setting, optimize_partition, restart_replica, add_skip_index, modify_ttl, modify_column_codec, restart_engine_table, reload_dictionary, refresh_view, flush_distributed. It changes nothing by itself; approvers decide in Fixes.",
               "schema": {
                 "type": "object",
                 "properties": {

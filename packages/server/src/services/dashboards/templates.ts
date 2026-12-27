@@ -6,6 +6,10 @@
  * {{from}}/{{to}}. Templates name their sections and panels only; the layout
  * engine places them, as it does AI drafts.
  *
+ * A panel may recommend an alert on one of its own display thresholds. A
+ * template creates no alert by itself: the dashboard offers the ones not set
+ * up yet (alertPresets.ts), and the person who accepts picks the channel.
+ *
  * templates.test.ts validates and lints each one; templates.e2e.test.ts runs
  * each query on a real ClickHouse.
  */
@@ -13,6 +17,28 @@
 import { NOT_CHOUSE_BY_SOURCE } from "../observe/clickhouse";
 import { arrange, roleOf, type ArrangeSection, type Importance } from "./layout";
 import { DEFAULT_ANNOTATION_SOURCES, type DashboardInput, type PanelInput, type VizSpec } from "./spec";
+
+/**
+ * An alert a template panel recommends. It names one of the panel's display
+ * thresholds instead of repeating a number, so the alert fires exactly where
+ * the panel changes colour.
+ */
+export interface AlertPreset {
+  /** Which display threshold the alert uses, and the severity it gets. */
+  severity: VizSpec["thresholds"][number]["severity"];
+  /** Breaching checks in a row before it fires. At least 2: one bad reading is a restart or a replica catching up. */
+  forEvaluations: number;
+  everyMinutes: number;
+}
+
+/** A preset with what identifies its panel on a dashboard made from the template. */
+export interface TemplateAlertPreset extends AlertPreset {
+  panelTitle: string;
+  sql: string;
+  column: string;
+  /** The display threshold's value in the template. */
+  value: number;
+}
 
 export interface DashboardTemplate {
   id: string;
@@ -22,6 +48,8 @@ export interface DashboardTemplate {
   openFrom: "performance" | "capacity" | null;
   /** A copy is assigned to the connection it is made on (routes). */
   dashboard: Omit<DashboardInput, "connectionScope">;
+  /** Alerts its panels recommend; none is created with the dashboard. */
+  alertPresets: TemplateAlertPreset[];
 }
 
 const BUCKET = "toStartOfInterval(event_time, INTERVAL {{interval_s}} SECOND)";
@@ -40,6 +68,7 @@ interface TemplatePanel {
   viz: VizSpec;
   /** Trends only: a primary trend takes the full width. */
   importance?: Importance;
+  alert?: AlertPreset;
 }
 
 interface TemplateSection {
@@ -49,6 +78,44 @@ interface TemplateSection {
 }
 
 const panel = (title: string, sql: string, spec: VizSpec, importance?: Importance): TemplatePanel => ({ title, sql, viz: spec, importance });
+
+const alerting = (base: TemplatePanel, alert: AlertPreset): TemplatePanel => ({ ...base, alert });
+
+/**
+ * Replica delay, critical at 300 s after 3 one-minute checks. The 60 s warning
+ * line is crossed by any large fetch or merge and right after a restart, so it
+ * is left to the panel's colour; five minutes behind for three minutes running
+ * is a replica that is not catching up. `absolute_delay` is read from memory,
+ * so a check every minute costs no Keeper request.
+ */
+const REPLICA_DELAY_ALERT: AlertPreset = { severity: "critical", forEvaluations: 3, everyMinutes: 1 };
+/**
+ * Read-only replicas, critical at 1 after 3 one-minute checks. A replica is
+ * read-only while it starts and while its Keeper session is re-established;
+ * both clear within a check or two. Three in a row is a replica that lost
+ * Keeper and takes no inserts.
+ */
+const READ_ONLY_ALERT: AlertPreset = { severity: "critical", forEvaluations: 3, everyMinutes: 1 };
+/**
+ * Parts in one partition, warning at 1000 (parts_to_delay_insert: inserts into
+ * the table are being slowed) after 2 five-minute checks. A burst of small
+ * inserts crosses it and merges bring it back within minutes; ten minutes
+ * above it means merges are not keeping up. The 3000 line is left to the
+ * panel's colour: by then inserts are refused, which is too late to be told.
+ */
+const PARTS_ALERT: AlertPreset = { severity: "warning", forEvaluations: 2, everyMinutes: 5 };
+
+/** The presets of a template's panels, each with the value of the threshold it names. */
+function presetsOf(sections: TemplateSection[]): TemplateAlertPreset[] {
+  return sections.flatMap((section) => section.panels).flatMap((p): TemplateAlertPreset[] => {
+    if (!p.alert) return [];
+    const threshold = p.viz.thresholds.find((t) => t.severity === p.alert?.severity);
+    const column = p.viz.y[0];
+    // A preset without its threshold or column is a mistake in this file, caught when it loads (and by templates.test.ts).
+    if (!threshold || column === undefined) throw new Error(`Template panel "${p.title}" recommends an alert on a ${p.alert.severity} threshold it does not have`);
+    return [{ ...p.alert, panelTitle: p.title, sql: p.sql, column, value: threshold.value }];
+  });
+}
 
 type Ref = { heading: { title: string; description: string } } | { chart: TemplatePanel };
 
@@ -63,9 +130,9 @@ function build(sections: TemplateSection[]): PanelInput[] {
     : { id: null, kind: "chart", title: ref.chart.title, sql: ref.chart.sql, viz: ref.chart.viz, fleet: false, layout }));
 }
 
-function template(fields: Omit<DashboardTemplate, "dashboard"> & { dashboard: Omit<DashboardInput, "connectionScope" | "panels" | "annotations"> & { sections: TemplateSection[] } }): DashboardTemplate {
+function template(fields: Omit<DashboardTemplate, "dashboard" | "alertPresets"> & { dashboard: Omit<DashboardInput, "connectionScope" | "panels" | "annotations"> & { sections: TemplateSection[] } }): DashboardTemplate {
   const { sections, ...settings } = fields.dashboard;
-  return { ...fields, dashboard: { ...settings, annotations: [...DEFAULT_ANNOTATION_SOURCES], panels: build(sections) } };
+  return { ...fields, dashboard: { ...settings, annotations: [...DEFAULT_ANNOTATION_SOURCES], panels: build(sections) }, alertPresets: presetsOf(sections) };
 }
 
 export const TEMPLATES: DashboardTemplate[] = [
@@ -88,8 +155,8 @@ export const TEMPLATES: DashboardTemplate[] = [
             panel("Failed queries", `SELECT countIf(${FAILED}) AS failed FROM system.query_log WHERE ${IN_RANGE} AND ${NOT_CHOUSE_BY_SOURCE}`,
               stat("failed", "count", { thresholds: [{ value: 1, severity: "warning" }] })),
             panel("Merges running", "SELECT count() AS merges FROM system.merges", stat("merges", "count")),
-            panel("Max replica delay", "SELECT max(absolute_delay) AS delay FROM system.replicas",
-              stat("delay", "s", { thresholds: [{ value: 60, severity: "warning" }, { value: 300, severity: "critical" }] })),
+            alerting(panel("Max replica delay", "SELECT max(absolute_delay) AS delay FROM system.replicas",
+              stat("delay", "s", { thresholds: [{ value: 60, severity: "warning" }, { value: 300, severity: "critical" }] })), REPLICA_DELAY_ALERT),
           ],
         },
         {
@@ -123,9 +190,9 @@ FROM system.errors WHERE value > 0 ORDER BY last_error_time DESC LIMIT 20`, viz(
         {
           heading: null,
           panels: [
-            panel("Most parts in one partition", `SELECT max(parts) AS parts FROM (
+            alerting(panel("Most parts in one partition", `SELECT max(parts) AS parts FROM (
   SELECT database, table, partition_id, count() AS parts FROM system.parts WHERE active GROUP BY database, table, partition_id
-)`, stat("parts", "count", { thresholds: [{ value: 1000, severity: "warning" }, { value: 3000, severity: "critical" }] })),
+)`, stat("parts", "count", { thresholds: [{ value: 1000, severity: "warning" }, { value: 3000, severity: "critical" }] })), PARTS_ALERT),
             panel("Active parts", "SELECT count() AS parts FROM system.parts WHERE active", stat("parts", "count")),
             panel("Merges running", "SELECT count() AS merges FROM system.merges", stat("merges", "count")),
           ],
@@ -162,11 +229,11 @@ FROM system.merges ORDER BY elapsed DESC LIMIT 50`, viz("table", null, [], "none
         {
           heading: null,
           panels: [
-            panel("Max replica delay", "SELECT max(absolute_delay) AS delay FROM system.replicas",
-              stat("delay", "s", { thresholds: [{ value: 60, severity: "warning" }, { value: 300, severity: "critical" }] })),
+            alerting(panel("Max replica delay", "SELECT max(absolute_delay) AS delay FROM system.replicas",
+              stat("delay", "s", { thresholds: [{ value: 60, severity: "warning" }, { value: 300, severity: "critical" }] })), REPLICA_DELAY_ALERT),
             panel("Replication queue", "SELECT sum(queue_size) AS tasks FROM system.replicas", stat("tasks", "count")),
-            panel("Read-only replicas", "SELECT countIf(is_readonly) AS replicas FROM system.replicas",
-              stat("replicas", "count", { thresholds: [{ value: 1, severity: "critical" }] })),
+            alerting(panel("Read-only replicas", "SELECT countIf(is_readonly) AS replicas FROM system.replicas",
+              stat("replicas", "count", { thresholds: [{ value: 1, severity: "critical" }] })), READ_ONLY_ALERT),
           ],
         },
         {

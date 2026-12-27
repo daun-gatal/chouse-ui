@@ -219,6 +219,27 @@ liveQueries.get("/", async (c) => {
 });
 
 /**
+ * ClickHouse lets a user stop its own queries with no grant, and refuses one
+ * started by another user (497, "User a attempts to kill query created by b")
+ * unless it holds KILL QUERY. That refusal is turned into a message that names
+ * the grant and the user to give it to. Null for any other error.
+ */
+export function killGrantError(error: unknown): AppError | null {
+    if (!(error instanceof AppError) || error.code !== "CLICKHOUSE_ACCESS_DENIED") return null;
+    const refused = /User (\S+) attempts to kill query created by (\S+?)\.(?:\s|$)/.exec(error.message);
+    if (!refused) return null;
+    // ClickHouse names the user the statement ran as, which is who needs the grant.
+    const grantee = refused[1];
+    return new AppError(
+        `ClickHouse did not stop this query: it was started by the ClickHouse user ${refused[2]}, and ${grantee} may only stop its own. A ClickHouse administrator can allow it with: GRANT KILL QUERY ON *.* TO ${grantee}`,
+        "CLICKHOUSE_ACCESS_DENIED",
+        "permission",
+        403,
+        { grant: "KILL QUERY ON *.*" },
+    );
+}
+
+/**
  * POST /api/live-queries/kill
  * Kill a running query by query_id
  */
@@ -297,10 +318,14 @@ liveQueries.post("/kill", zValidator("json", killQuerySchema), async (c) => {
         }
 
         // Execute KILL QUERY command
-        await service.executeSystemQuery(
-            `KILL QUERY WHERE query_id = ${quoteStringLiteral(queryInfo?.query_id ?? ownId ?? queryId)}`,
-            "JSON"
-        );
+        try {
+            await service.executeSystemQuery(
+                `KILL QUERY WHERE query_id = ${quoteStringLiteral(queryInfo?.query_id ?? ownId ?? queryId)}`,
+                "JSON"
+            );
+        } catch (killError) {
+            throw killGrantError(killError) ?? killError;
+        }
 
         // Create audit log
         try {

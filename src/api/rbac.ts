@@ -1041,6 +1041,8 @@ export interface PrivilegeFeatureReport {
   unavailable: string[];
   errors: string[];
   grants: string[];
+  /** For an optional feature: what a person cannot do in CHouse UI while it is missing. */
+  withoutIt?: string[];
   /**
    * On a kind other than `shared`: whose privileges decide this feature. The
    * system role's are checked; a person's mapped role, a person's own
@@ -1071,6 +1073,12 @@ export interface ConnectionPrivilegeReport {
   otherDatabases?: OtherDatabasesReport;
   /** The connection kind the report was made for; absent on a shared login. */
   kind?: string;
+  /** The `readonly` setting of the login's profile (0, 1 or 2); null or absent when it wasn't read. */
+  profileReadOnly?: number | null;
+  /** What a read-only profile means for this connection; absent when the profile is not read-only. */
+  profileNote?: string;
+  /** On a shared login: a script creating a role with only what saving requires. */
+  readOnlyRoleScript?: string;
 }
 
 export interface DatabaseAccess {

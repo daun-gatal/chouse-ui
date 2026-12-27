@@ -12,7 +12,7 @@ Chobi, the floating AI buddy (ADR 0025): a draggable drop-target launcher and a 
 - `[Mascot.tsx:Mascot]` / `ChobiMood` / `MOOD_LABELS` - SVG character with 6 moods
 - `[Launcher.tsx:Launcher]` / `CHOBI_DRAG_TYPE` / `droppedContext` - edge launcher accepting `application/x-chobi-context` drops
 - `[Panel.tsx:Panel]` - three-size panel dialog; every tab stays mounted
-- `[NowTab.tsx:NowTab]`, `itemPath`, `askAbout`, `orderConnections` - model-free briefing view
+- `[NowTab.tsx:NowTab]`, `itemPath` (also the link targets of the Fleet page's attention strip), `askAbout`, `orderConnections` - model-free briefing view
 - `[ActivityTab.tsx:ActivityTab]` - approvals needing the user and recent AI changes with undo
 - `[ChobiLayer.tsx:ChobiLayer]` - body portal above Radix dialogs
 - `[NudgeMenu.tsx:NudgeMenu]` - mute nudges and quiet hours
