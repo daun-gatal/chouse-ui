@@ -214,6 +214,19 @@ remediation:
   # (`REMEDIATION_SLACK_CHANNEL`). Needs `slack.*`.
   slackChannel: ""
 
+audit:
+  # -- Also write every audit event to stdout as one JSON line with
+  # `"audit": true` (`AUDIT_LOG_STDOUT`, app default false), so a log shipper
+  # can forward audit events. Lines are written at `info` whatever the log
+  # level is; the RBAC database stays the record. Do not also set
+  # `audit.log_stdout` under `config:`.
+  logStdout: false
+  # -- With `audit.logStdout`, also put the actor's email address and IP
+  # address on each audit line (`AUDIT_LOG_STDOUT_PII`, app default false:
+  # both fields are `null`). The account id and username are always there.
+  # Do not also set `audit.log_stdout_pii` under `config:`.
+  logStdoutPii: false
+
 # -- External URL of CHouse UI (`PUBLIC_BASE_URL`), e.g. `https://chouse.example.com`.
 # Slack messages use it to link back to incidents and fixes (empty: those links
 # are omitted). Scheduled dashboard reports require it: each report links to the

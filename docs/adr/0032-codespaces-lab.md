@@ -1,6 +1,6 @@
 # 0032 — A Private Lab in the Visitor's Own GitHub Codespace
 
-- **Status:** Accepted (amended 2026-11-17: four ClickHouse versions, see [Amendment](#amendment-2026-11-17-four-clickhouse-versions))
+- **Status:** Accepted (amended 2026-11-17: four ClickHouse versions, see [Amendment](#amendment-2026-11-17-four-clickhouse-versions); amended 2026-12-27: scenarios, see [Amendment](#amendment-2026-12-27-scenarios))
 - **Date:** 2026-11-13
 - **Scope:** `.devcontainer/lab/` (new), `.github/workflows/lab.yml` (new), one job in `.github/workflows/auto-release.yml`, the README, the landing hero (`docs/portfolio/src/components/Hero.tsx`, `docs/portfolio/src/content/lab.ts`), the docs page *Try the lab*. No app code, env vars, config keys, Helm values or migrations. One PR, no release.
 
@@ -179,6 +179,21 @@ which keeps the stack inside the 8 GB codespace (about 1.3 GB in use when
 measured). The smoke check also asserts that
 each connection reaches a server on the version in its name. Still no app
 code and no release.
+
+## Amendment (2026-12-27): scenarios
+
+With [ADR 0036](0036-finish-and-connect.md) the lab keeps four situations
+ready in ClickHouse, so the screens that explain them have something real to
+show: a table whose inserts are being delayed (`shop.page_events`, written in
+tiny batches by the ClickHouse user `page_tracker`), three mutations stuck on
+one part (`shop.returns`), a ClickHouse login that can only read
+(`lab_readonly`, on the 26.3 server) and an alert channel whose messages become
+rows of a table inside the lab. The loader also creates the *Merges and parts*
+and *Replication* dashboards. All but the read-only login live on the default
+server. The scenarios add three ClickHouse users with narrow grants and no
+fixed password, and a second loop in the load service; they stay inside the
+1 GB cap per server. How each is built and reset is in
+[the lab's README](../../.devcontainer/lab/README.md#scenarios).
 
 ## Alternatives considered
 

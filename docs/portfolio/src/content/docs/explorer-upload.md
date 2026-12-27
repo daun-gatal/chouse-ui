@@ -38,7 +38,7 @@ The preview is a `SELECT … LIMIT` through the [security pipeline](/docs/securi
 | Next step | How |
 | --- | --- |
 | Run a real query | Open in [SQL editor](/docs/workspace-editor/) |
-| Export the sample | [Exports](/docs/explorer-export/) — CSV/JSON/TSV |
+| Export rows | Query the table in the [SQL editor](/docs/workspace-editor/) and [export](/docs/explorer-export/) the result |
 | Check schema hygiene | [Schema advisor](/docs/monitoring-schema-advisor/) |
 | Diagnose part health | [Parts](/docs/monitoring-parts/) |
 

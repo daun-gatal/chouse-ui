@@ -21,7 +21,7 @@ const IN_FLOW = [
   "Detect — nodes, query shapes, tables and pipelines against their own baselines",
   "Trace — a root-cause chain down to the engine, with the blast radius",
   "Explain — Chouse AI separates facts from interpretation",
-  "Fix — a catalog action, approved, run, verified, reversible",
+  "Fix — a catalog action, approved, run, verified, reversible where supported",
 ];
 
 export default function ClosedLoop() {
@@ -56,7 +56,7 @@ export default function ClosedLoop() {
                 complaint. The fix comes from a closed catalog and runs with its own
                 credential{" "}
                 <span className="text-paper">only after approval</span> — by two people for
-                high-impact changes — then is verified and can be rolled back.
+                high-impact changes — then is verified and can be rolled back where supported.
               </p>
               <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-paper-faint">
                 Detect → Trace → Explain → Fix → Verify · nothing runs unapproved

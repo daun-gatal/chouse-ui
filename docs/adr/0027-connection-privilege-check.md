@@ -1,6 +1,6 @@
 # 0027 — Save a Connection Only When Its ClickHouse User Has Every Privilege
 
-- **Status:** Accepted (amended by [0033](0033-every-statement-gets-a-clickhouse-identity.md), [0034](0034-one-home-for-the-clickhouse-login.md))
+- **Status:** Accepted (amended by [0031](0031-optional-clickhouse-access-admin.md), [0033](0033-every-statement-gets-a-clickhouse-identity.md), [0034](0034-one-home-for-the-clickhouse-login.md), [0036](0036-finish-and-connect.md): on a shared login only the reading features are required)
 - **Date:** 2026-10-25
 - **Amends:** [0016](0016-data-observability-platform.md) §1 (*Privileges*: "the save always succeeds") and the *Connections* row of §18
 - **Scope:** `services/connectionPrivileges.ts`, the connection routes (`/api/rbac/connections` create, update and test), Admin › Connections, the docs. One PR.

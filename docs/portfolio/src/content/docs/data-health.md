@@ -20,7 +20,7 @@ Open a table to see:
 | **Rows per hour vs learned baseline · 48h** | Writes against the learned band |
 | **Profile & distribution drift** | Per-column statistics from a small sample, and which ones drifted |
 | **Schema history** | Columns added, dropped or retyped |
-| **Usage · 7 days** | Who reads it, and the **most-filtered columns** |
+| **Usage · 7 days** | Who reads it, and the **most-filtered columns**: each column's share of the table's filters (*42% of filters*) and its place in the sorting key (*Leads the key*, *2nd in key · behind tenant_id*, *In key as toDate(ts)*, *Not in key*). A filter on a column that does not lead the key prunes far less than one that does |
 | **Promises on this table** | Or *only the learned baseline protects this table* |
 
 Pin the table's **criticality** here if the learned one is wrong (needs `observe:edit`). Trust states and baselines are explained in [How data is watched](/docs/data-observability/).

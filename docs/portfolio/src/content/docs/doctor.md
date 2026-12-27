@@ -20,7 +20,7 @@ It needs an AI model: set one up in [AI models](/docs/ai-models/) first, or the 
 | Section | Use |
 | --- | --- |
 | **Nodes** | Per node: verdict, memory, CPU, queries, long-running queries, merges, mutations, sick replicas and lag |
-| **Recommendations** | Ordered, concrete next steps, each with the evidence behind it |
+| **Recommendations** | Ordered, concrete next steps, written by the model |
 | **Heavy query analysis** | The costliest queries, with an **optimized query** to review before running and the estimated data each would scan |
 
 Each report opens as an [investigation notebook](/docs/data-incidents/#investigation-notebooks), so your team can add query snapshots and notes and export a postmortem. **Fixes from this report** lists proposed fixes; they go through the same [approval rules](/docs/data-incidents/#fixes-with-approval) as any other fix.
@@ -38,14 +38,14 @@ Past reports are in **History**; select reports to delete them. Reports triggere
 
 ## Automatic root cause on alerts
 
-An [alert rule](/docs/alerting/) can turn on **AI auto-RCA on breach**: when it fires, the Doctor investigates the affected server and sends the report to the rule's channels — at most once per `DOCTOR_AUTO_RCA_COOLDOWN_MINUTES` (default 60) per server.
+An [alert rule](/docs/alerting/) can turn on **AI auto-RCA on breach**: when it fires, the Doctor investigates the affected server and sends the report to the rule's channels — at most once per `DOCTOR_AUTO_RCA_COOLDOWN_MINUTES` (default 15) per server.
 
 ## Safety
 
 | Guarantee | How |
 | --- | --- |
 | Investigation changes nothing | Its only tool runs single `SELECT` statements on `system.*`, with ClickHouse `readonly=1` |
-| Advice is checkable | Every recommendation cites the evidence it is based on |
+| Advice is checkable | The report carries each node's measured vitals, and the scan estimate of every heavy query is computed by the server, not by the model. Recommendations are the model's own text: it is instructed to use only what it measured, but nothing enforces a citation, so check them against those numbers |
 | Fixes need people | Proposed fixes come from the remediation catalog and run only after approval; an AI-drafted fix can't be approved by whoever submitted it |
 | Spend is controlled | Only `doctor:run` can start scans; every scan and schedule change is [audited](/docs/audit-log/) |
 

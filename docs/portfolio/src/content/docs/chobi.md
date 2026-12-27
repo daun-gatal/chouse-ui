@@ -49,7 +49,7 @@ On a phone the panel is always full screen. Chobi remembers its size, tab and pl
 
 ### Now
 
-What needs a look across **every connection you can reach**, built from data (no AI call): open incidents, scheduled jobs whose last run failed, clusters the fleet poller can't reach, changes waiting for your answer, your [watches](/docs/data-health/#watches), and what AI changed for you today. The connection you are on comes first; quiet ones fold into one line. Click an item to open it — Chobi switches connection first if it belongs to another one — or **Ask** to have CHouse Assistant look into it. The list refreshes every minute while the page is open, and **Refresh** reloads it now. Sections you lack a permission for say so instead of showing "all clear".
+What needs a look across **every connection you can reach**, built from data (no AI call): open incidents, scheduled jobs whose last run failed, clusters the fleet poller can't reach, replicas that are lagging or read-only, tables whose inserts ClickHouse is rejecting or delaying or that are about to reach the parts limit, changes waiting for your answer, your [watches](/docs/data-health/#watches), and what AI changed for you today. The connection you are on comes first; quiet ones fold into one line. Click an item to open it — Chobi switches connection first if it belongs to another one — or **Ask** to have CHouse Assistant look into it. The list refreshes every minute while the page is open, and **Refresh** reloads it now. Sections you lack a permission for say so instead of showing "all clear".
 
 ### Chat
 

@@ -68,6 +68,9 @@ instead of becoming silent duplicate jobs or per-pod databases at runtime.
 {{- fail "observability.* and config.observe are both set: config.yaml values override the pod environment, so the chart values would be silently ignored. Use one of them." }}
 {{- end }}
 {{- end }}
+{{- if and .Values.config (or .Values.audit.logStdout .Values.audit.logStdoutPii) (hasKey .Values.config "audit") }}
+{{- fail "audit.logStdout / audit.logStdoutPii and config.audit are both set: config.yaml values override the pod environment, so the chart value could be silently ignored. Use one of them." }}
+{{- end }}
 {{- if and .Values.config (or .Values.slack.existingSecret .Values.slack.signingSecret .Values.slack.botToken) (hasKey .Values.config "slack") }}
 {{- fail "slack.* and config.slack are both set: keep Slack secrets in slack.* (a Secret), not in config." }}
 {{- end }}

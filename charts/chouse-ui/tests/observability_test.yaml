@@ -25,6 +25,16 @@ tests:
           content:
             name: UPGRADE_CHECK_ENABLED
           any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AUDIT_LOG_STDOUT
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AUDIT_LOG_STDOUT_PII
+          any: true
 
   - it: renders the values the user sets
     template: deployment.yaml
@@ -34,6 +44,8 @@ tests:
       observability.maxFingerprints: 2000
       observability.scratchDatabase: scratch
       observability.upgradeCheckEnabled: true
+      audit.logStdout: true
+      audit.logStdoutPii: true
       remediation.maintenanceWindow: "01:00-03:00"
       remediation.slackChannel: C123
       publicBaseUrl: https://chouse.example.com
@@ -53,6 +65,12 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: { name: UPGRADE_CHECK_ENABLED, value: "true" }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: AUDIT_LOG_STDOUT, value: "true" }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: AUDIT_LOG_STDOUT_PII, value: "true" }
       - contains:
           path: spec.template.spec.containers[0].env
           content: { name: REMEDIATION_MAINTENANCE_WINDOW, value: "01:00-03:00" }
@@ -141,3 +159,39 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: config.yaml values override
+
+  - it: refuses audit.logStdout when config.audit would silently override it
+    template: deployment.yaml
+    set:
+      audit.logStdout: true
+      config:
+        audit:
+          log_stdout: false
+    asserts:
+      - failedTemplate:
+          errorPattern: audit.logStdoutPii and config.audit
+
+  - it: keeps email and IP addresses off audit lines unless audit.logStdoutPii is set
+    template: deployment.yaml
+    set:
+      audit.logStdout: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: AUDIT_LOG_STDOUT, value: "true" }
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AUDIT_LOG_STDOUT_PII
+          any: true
+
+  - it: refuses audit.logStdoutPii when config.audit would silently override it
+    template: deployment.yaml
+    set:
+      audit.logStdoutPii: true
+      config:
+        audit:
+          log_stdout_pii: false
+    asserts:
+      - failedTemplate:
+          errorPattern: audit.logStdoutPii and config.audit

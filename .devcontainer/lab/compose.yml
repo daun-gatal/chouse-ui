@@ -111,10 +111,11 @@ services:
   # through the CHouse API, which is rate limited and audited). One load
   # service per server, named by its command (not by `environment:`, which
   # would replace the anchor's whole environment); started by up.sh after the
-  # sample data exists.
+  # sample data exists. The default server's loop also runs the "delayed
+  # inserts" writer (load.sh tiny_batch_writer).
   load-26-5:
     <<: *load
-    command: ["clickhouse-26-5"]
+    command: ["clickhouse-26-5", "delayed-inserts"]
     depends_on:
       clickhouse-26-5:
         condition: service_healthy
@@ -175,6 +176,8 @@ services:
         target: /lab/smoke.ts
       - source: seed_showcase
         target: /lab/showcase.ts
+      - source: seed_scenarios
+        target: /lab/scenarios.ts
     logging: *logging
 
 volumes:
@@ -195,6 +198,8 @@ configs:
     file: ./seed/smoke.ts
   seed_showcase:
     file: ./seed/showcase.ts
+  seed_scenarios:
+    file: ./seed/scenarios.ts
   clickhouse_low_memory:
     content: |
       <clickhouse>

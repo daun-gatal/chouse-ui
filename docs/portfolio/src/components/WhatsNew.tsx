@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowRight, type LucideIcon, Activity, KeyRound, Link2, ShieldCheck, UserCheck, UserRound } from "lucide-react";
+import { ArrowRight, type LucideIcon, Activity, BellRing, Download, FileText, GitMerge, KeyRound, Siren } from "lucide-react";
 import { Section, Container, SectionHeader } from "./Section";
 import { RELEASE, WHATS_NEW_PATH } from "../content/release";
 import { withBase } from "../docs-site/lib";
@@ -27,88 +27,102 @@ interface Showcase {
 
 const SHOWCASES: Showcase[] = [
   {
-    icon: UserCheck,
-    label: "Personal connections",
-    title: "Run each person's statements as their own ClickHouse user",
-    pitch: "A connection can now be personal. Its own ClickHouse user holds no grant; each person's statements run as the ClickHouse user linked to their account, so the grants, row policies and quotas you already have decide what they reach. CHouse UI stores no password for those users.",
+    icon: Activity,
+    label: "Parts pressure",
+    title: "See both thresholds, insert sizes and who writes the table",
+    pitch: "Parts pressure now compares new parts against parts merges remove, shows each table's delay and reject thresholds, and flags Delaying, Rejecting or when large parts mean the limit does not apply. Open a row for 24-hour insert sizes, who writes it from Data › Pipelines, and what the limit means in its own numbers.",
     steps: [
-      "Admin › Connections › Add connection, ClickHouse login tab, choose Personal",
-      "Hand Show the script for the admin to your ClickHouse administrator",
-      "Press Test, then Create: one empty ClickHouse user is enough",
+      "Open Monitoring › Metrics › Parts pressure",
+      "Read each table's state and delay · reject thresholds",
+      "Click a row for 24 h insert sizes and its writers",
     ],
-    shot: "admin-connection-personal",
-    alt: "The ClickHouse login tab of a personal connection: its kind, server, user, default database, system role and impersonation role, with Test and Save",
-    docs: { label: "Personal connections", href: "/docs/personal-connections/" },
+    shot: "monitoring-metrics",
+    alt: "Monitoring › Metrics: the server-health view with the Parts pressure tab in the tab bar",
+    docs: { label: "Parts pressure", href: "/docs/monitoring-metrics/#parts-pressure" },
   },
   {
-    icon: Link2,
-    label: "Person links",
-    title: "Decide which account runs as which ClickHouse user",
-    pitch: "A super admin links each account to one ClickHouse user and sees every link's state. A link waits until ClickHouse allows it, is suspended when someone else changes how the account signs in, and is disabled when the user behind the name changes.",
+    icon: GitMerge,
+    label: "Stuck mutations",
+    title: "Tie failing mutations to one part, and kill with approval",
+    pitch: "Mutations failing on the same part are grouped as Oldest of N and Behind <id>, and Failing stays lit only while the failure is current. Open the oldest to inspect the shared part and recent failed attempts, then click Propose kill to file a two-approver remediation.",
     steps: [
-      "Edit the connection, open its Who can query tab",
-      "Pick an account, type its ClickHouse user, Add link",
-      "Hand the GRANT shown to your ClickHouse administrator",
+      "Open Monitoring › Cluster › Mutations",
+      "Open the Oldest of N row to inspect the shared part and attempts",
+      "Click Propose kill to submit a two-approver fix",
     ],
-    shot: "admin-connection-links",
-    alt: "The Who can query tab of a personal connection: accounts with their ClickHouse users and the state of each link",
-    docs: { label: "Link an account to a ClickHouse user", href: "/docs/guide-link-clickhouse-user/" },
+    shot: "monitoring-cluster",
+    alt: "Monitoring › Cluster: the Mutations tab and blocked-task indicator strip",
+    docs: { label: "Stuck mutations", href: "/docs/monitoring-cluster-activity/#mutations-stuck-behind-one-part" },
+  },
+  {
+    icon: Siren,
+    label: "Needs attention",
+    title: "What to look at first across every connection, with no AI required",
+    pitch: "A rule-based strip at the top of Fleet lists open incidents, failed scheduled queries, unreachable nodes, replication trouble and tables hitting parts pressure — filtered by your permissions and data access rules, with links to the page that owns each item. Chobi › Now shows the same list.",
+    steps: [
+      "Open Fleet (or Chobi › Now from any screen)",
+      "Scan the Needs attention strip sorted worst-first",
+      "Click Open to switch connection and jump to the owning page",
+    ],
+    shot: "fleet",
+    alt: "Fleet view: connection cards with version status, replica lag and Parts limit ETA",
+    docs: { label: "Needs attention on Fleet", href: "/docs/fleet/#needs-attention" },
+  },
+  {
+    icon: BellRing,
+    label: "Recommended alerts",
+    title: "Turn template thresholds into panel alerts in one dialog",
+    pitch: "Dashboards made from the ClickHouse overview, Replication and Merges and parts templates offer alerts for max replica delay, read-only replicas and most parts in one partition. Pick a channel to create them as ordinary panel alerts; new panel alerts also start at the panel's threshold.",
+    steps: [
+      "Open a dashboard made from ClickHouse overview, Replication or Merges and parts",
+      "Click Set up alerts in the strip under the header",
+      "Keep the presets you want, choose a channel and create",
+    ],
+    shot: "dashboards",
+    alt: "Dashboards: the ClickHouse overview template showing Max replica delay and query panels",
+    docs: { label: "Recommended alerts", href: "/docs/dashboards/#recommended-alerts" },
   },
   {
     icon: KeyRound,
-    label: "Grants to hand over",
-    title: "The exact statements for your ClickHouse administrator",
-    pitch: "CHouse UI cannot grant itself anything. For every waiting link it shows the GRANT to run, and for every ClickHouse user the connection may still act as without a link, the REVOKE that takes it away.",
+    label: "Read-only logins",
+    title: "Connect a ClickHouse user that can only read — even with readonly = 1",
+    pitch: "Shared logins now need only reading privileges to save; Query control and Data editing warn instead of blocking, with a copyable Read-only role script and grant-named errors. Profiles with readonly = 1 work too: CHouse UI omits settings and keeps time, row and size caps itself.",
     steps: [
-      "Add the links you need",
-      "Copy the statements under For the ClickHouse administrator",
-      "After they ran, press Check again on each waiting link",
+      "Admin › Connections › Add connection, press Test connection",
+      "Copy the Read-only role script if needed and run it in ClickHouse",
+      "Review any optional warnings and save",
     ],
-    shot: "admin-connection-links-grants",
-    alt: "Lower on the Who can query tab: the GRANT for a waiting link, and the REVOKE for a user that no link uses",
-    docs: { label: "Links and their states", href: "/docs/personal-connections/#links" },
+    shot: "admin-connection-privileges",
+    alt: "The ClickHouse privilege report in Admin › Connections showing required checks, optional warnings and copyable GRANT statements",
+    docs: { label: "A login that can only read", href: "/docs/connections/#a-login-that-can-only-read" },
   },
   {
-    icon: UserRound,
-    label: "Your ClickHouse user",
-    title: "Everyone sees who their statements run as",
-    pitch: "Preferences and the connection switcher show which ClickHouse user you are on a personal connection, and whether the link is active. When ClickHouse refuses a statement, the message names the grant your user is missing.",
+    icon: Download,
+    label: "Whole-result export",
+    title: "Stream up to 1,000,000 rows from a SELECT straight to disk",
+    pitch: "The SQL editor's Export Data dialog adds a Whole result mode for SELECT statements: the server runs the query again through the same access check and streams CSV, TSV or JSON Lines (up to 1,000,000 rows, 500 MB or 10 minutes), neutralising spreadsheet formulas in CSV and TSV.",
     steps: [
-      "Open Preferences",
-      "Find ClickHouse user: the connection, the user, the state",
-      "Press Check again after your administrator ran the grant",
+      "Run a SELECT in the SQL editor and open Export Data",
+      "Choose Whole result and pick CSV, TSV or JSON Lines",
+      "Click Download (up to 2 concurrent per account, 8 per server)",
     ],
-    shot: "preferences-clickhouse-user",
-    alt: "The ClickHouse user card in Preferences: on Production, statements run as alice, and the link is active",
-    docs: { label: "What changes on a personal connection", href: "/docs/personal-connections/#what-changes-on-a-personal-connection" },
+    shot: "explorer",
+    alt: "The SQL editor workspace where queries run and results are exported",
+    docs: { label: "Exports", href: "/docs/explorer-export/" },
   },
   {
-    icon: ShieldCheck,
-    label: "Role ceiling",
-    title: "Or limit each CHouse role to one ClickHouse role",
-    pitch: "For teams without a ClickHouse user per person: map each CHouse role to a ClickHouse role. Every statement is sent with the role of the person it is for, so ClickHouse itself refuses anything outside it, for administrators too. Needs ClickHouse 24.4 or newer.",
+    icon: FileText,
+    label: "Audit on stdout",
+    title: "Forward structured audit lines straight from container logs",
+    pitch: "Set AUDIT_LOG_STDOUT=true (Helm audit.logStdout) to write every audit event as one JSON line marked \"audit\": true at info level while keeping the RBAC database as the record. Secret keys are redacted, SQL string literals become '?', and email and IP stay off unless AUDIT_LOG_STDOUT_PII=true.",
     steps: [
-      "Admin › Connections › Add connection, ClickHouse login tab, choose Role ceiling",
-      "Press Test, then Create with one empty ClickHouse user",
-      "Map each CHouse role on the Who can query tab",
+      "Set AUDIT_LOG_STDOUT=true (YAML audit.log_stdout, Helm audit.logStdout)",
+      "Filter your log shipper on \"audit\": true",
+      "Set AUDIT_LOG_STDOUT_PII=true only if your pipeline needs actorEmail and ip",
     ],
-    shot: "admin-connection-role-map",
-    alt: "The Who can query tab of a role-ceiling connection: each CHouse role, its ClickHouse role and how many people hold it",
-    docs: { label: "Connection kinds and the role ceiling", href: "/docs/connection-identity/" },
-  },
-  {
-    icon: Activity,
-    label: "Checked every five minutes",
-    title: "A login that drifts stops the connection, not your guarantees",
-    pitch: "Before a switch and every five minutes after, CHouse UI checks that the connection's ClickHouse user is still empty, that its roles cannot manage or become other users, and, for a personal connection, that the server still checks grants for everything run as a person. A connection that fails refuses every request and says why.",
-    steps: [
-      "Edit a role-ceiling or personal connection, open ClickHouse login",
-      "Read the health line and when it was last checked",
-      "Press Re-run checks after a change in ClickHouse",
-    ],
-    shot: "admin-connection-identity",
-    alt: "The ClickHouse login tab of a role-ceiling connection: kind, server, user, system role, access contact and a passing health line with Re-run checks",
-    docs: { label: "What CHouse UI checks", href: "/docs/connection-identity/#what-chouse-ui-checks" },
+    shot: "admin-audit",
+    alt: "Admin › Audit logs showing recorded user actions, status and client metadata",
+    docs: { label: "Audit events on stdout", href: "/docs/audit-log/#audit-events-on-stdout" },
   },
 ];
 
@@ -123,8 +137,8 @@ export default function WhatsNew() {
       <Container>
         <SectionHeader
           eyebrow={`New in ${RELEASE.version}`}
-          title="ClickHouse decides what each person reaches."
-          description="Real screens from this release. Pick one to see it and how to try it."
+          title="Diagnostics that explain why, and read-only logins that just connect."
+          description={`What shipped in ${RELEASE.version} across monitoring, dashboards, exports, connections and audit logging.`}
           action={
             <a
               href={withBase(WHATS_NEW_PATH)}

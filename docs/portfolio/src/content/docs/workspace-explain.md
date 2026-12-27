@@ -13,6 +13,10 @@ Visual EXPLAIN shows what the planner will do with a query before you run it —
 - **Popout view** (`/explain-popout`) — the plan in a dedicated window for side-by-side work
 - **Debug dialog** — combines the plan with error context when a query misbehaves
 
+## From a table read to its filters
+
+In the **Plan** view, a node that reads a MergeTree table (`ReadFromMergeTree`) carries a link under its index details: *What do queries on this table filter on?* It opens that table's page in [Data › Datasets](/docs/data-health/) in a new tab, where **most-filtered columns** shows which columns queries filter on and where each sits in the sorting key. Use it to judge whether the read you are looking at could have used the key. The link needs `observe:view`, and appears only when the node names one table as `database.table`.
+
 ## When to use it
 
 | Situation | What EXPLAIN tells you |

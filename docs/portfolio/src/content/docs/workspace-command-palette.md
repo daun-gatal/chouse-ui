@@ -7,7 +7,7 @@ Press **⌘K** (macOS) or **Ctrl+K** anywhere to open the command palette: type 
 | Group | Contents |
 | --- | --- |
 | **Recent** | What you opened recently |
-| **Pages** | Every page and tab you have permission for — Home, Explorer, Monitoring tabs, Data tabs, Fleet, Doctor, Agents, Admin tabs, Preferences |
+| **Pages** | Every page and tab you have permission for — Home, Explorer, Monitoring tabs, Data tabs, Dashboards, Fleet (`fleet:view`), Doctor (`doctor:view`), Agents, Admin tabs, Preferences |
 | **Databases** and **Tables** | Jump into the [Explorer](/docs/explorer-databases/) on any table you can read |
 | **Saved queries** | Open a [saved query](/docs/workspace-saved-queries/) |
 | **Actions** | New query, refresh page, toggle dock mode (floating ↔ sidebar), log out |

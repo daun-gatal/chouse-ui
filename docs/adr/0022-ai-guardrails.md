@@ -1,6 +1,6 @@
 # 0022 — AI Guardrails for CHouse's Own Agents and MCP
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-17
 - **Builds on:** [0013](0013-chouse-mcp.md) (MCP tools), [0019](0019-deepagents-managed-in-the-ui.md) (registry agents, harnesses, revisions, seed sync), [0020](0020-ai-usage-and-data-egress-tracking.md) (usage runs, data sent to providers)
 - **Scope:** a **Guardrails** tab in AI Governance (`/ai/guardrails`, `/api/ai-guardrails`), a guardrail engine that runs inside every registry agent run and on every MCP tool result, preconfigured guardrails, and a per-model **context window** that drives DeepAgents' summarization.

@@ -85,14 +85,14 @@ Fleet rules are created and edited here (**Fleet rule**). Everything else opens 
    | **Node mem %** | A node's memory use exceeds this percentage |
    | **Query GB** | A single query holds more than this much memory |
    | **Query min** | A single query has run longer than this many minutes |
-   | **Parts ETA min** | A table is projected to reach `parts_to_throw_insert` (inserts start failing with *too many parts*) within this many minutes |
+   | **Parts ETA min** | A table is projected to reach `parts_to_throw_insert` (inserts start failing with *too many parts*) within this many minutes. The projection is the one on [Parts pressure](/docs/monitoring-metrics/#parts-pressure): new parts minus parts merged away over the last 10 minutes. A table already at the threshold and still gaining parts counts as 0 minutes; a table whose parts are too large for the limit to apply never fires |
 
 3. **Deliver to channels** — one or more channels.
 4. Optionally **AI auto-RCA on breach** with a **Model**: when the rule fires, the [Doctor](/docs/doctor/) investigates the affected connection and sends its report to the same channels, at most once per `DOCTOR_AUTO_RCA_COOLDOWN_MINUTES` (default 15).
 
 Only one fleet rule can be active at a time; disable the current one before enabling another.
 
-Dashboard panel alerts are managed from the panel's bell; see [panel alerts](/docs/dashboards/#panel-alerts).
+Dashboard panel alerts are managed from the panel's bell; see [panel alerts](/docs/dashboards/#panel-alerts). Dashboards made from the *ClickHouse overview*, *Replication* and *Merges and parts* templates offer [recommended alerts](/docs/dashboards/#recommended-alerts) for replica delay, read-only replicas and parts in one partition. Fleet rules have no threshold for those, so use the panel alerts.
 
 ## How alerts fire
 

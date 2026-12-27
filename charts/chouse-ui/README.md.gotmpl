@@ -127,6 +127,13 @@ settings are optional chart values (`observability.*`, `remediation.*`,
 approvals need `slack.signingSecret` and `slack.botToken`, or
 `slack.existingSecret` with `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN` keys.
 
+To forward audit events with your log shipper, set `audit.logStdout: true`
+(`AUDIT_LOG_STDOUT`): every audit event is also written to stdout as one JSON
+line with `"audit": true`, at `info` whatever the log level is. The RBAC
+database stays the record. The line leaves out the actor's email address and
+IP address unless `audit.logStdoutPii: true` (`AUDIT_LOG_STDOUT_PII`), and
+string literals inside statement text are written as `'?'`.
+
 > **Deprecated:** `FLEET_POLLER_ENABLED` and `config.fleet.poller_enabled` are
 > still accepted but ignored — fleet collection is always on. They will be
 > removed in a future major release.

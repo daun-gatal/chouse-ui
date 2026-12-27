@@ -1,0 +1,173 @@
+name: Traffic capture
+
+# Saves the repository's GitHub traffic (views, unique visitors, clones, unique
+# cloners, top referrers, top paths) once a week, because GitHub only keeps the
+# last 14 days. A weekly run with a 14-day window leaves no gap, and a missed
+# week loses nothing.
+#
+# Where it goes: the orphan branch `traffic-data`, which shares no history with
+# `preview` or `main` and is created on the first run.
+#   captures/<year>/<date>.json   everything GitHub returned on that run
+#   daily.csv                     one row per day: date, views, unique_views,
+#                                 clones, unique_clones (a later run replaces
+#                                 the rows of days it sees again)
+# Pushes made with the workflow's own GITHUB_TOKEN start no other workflow, so
+# this never triggers CI or a release.
+#
+# Setup (once). The automatic GITHUB_TOKEN can't read the traffic API, so the
+# workflow needs a token of its own:
+#   1. GitHub Settings > Developer settings > Personal access tokens >
+#      Fine-grained tokens > Generate new token, owned by the repository
+#      owner, repository access limited to this repository, with:
+#        - Administration: Read-only   (the traffic endpoints)
+#        - Metadata: Read-only         (mandatory, auto-selected)
+#      Nothing else. It is used for four GET requests and never for git.
+#   2. Add it as a repository secret named TRAFFIC_TOKEN
+#      (Settings > Secrets and variables > Actions).
+#   3. Note the expiry date and rotate it before then; an expired token fails
+#      the run with "HTTP 401".
+# Without the secret the run succeeds and only prints a notice.
+#
+# Scheduled runs start from the default branch only. Run it by hand from the
+# Actions tab to test: Traffic capture > Run workflow.
+
+on:
+  schedule:
+    # Mondays at 04:23 UTC.
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: traffic-capture
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  DATA_BRANCH: traffic-data
+
+jobs:
+  capture:
+    name: Capture traffic
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check for the token
+        id: token
+        env:
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+        run: |
+          if [ -z "$TRAFFIC_TOKEN" ]; then
+            echo "::notice title=Traffic capture skipped::The TRAFFIC_TOKEN secret is not set, so nothing was recorded. See the setup notes at the top of .github/workflows/traffic-capture.yml."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read the traffic API
+        if: steps.token.outputs.present == 'true'
+        env:
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}/traffic
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/traffic"
+          cd "$RUNNER_TEMP/traffic"
+          fetch() {
+            # The token goes in through a header file, never the command line or the log.
+            local status
+            status="$(curl -sS -o "$2" -w '%{http_code}' \
+              -H @"$RUNNER_TEMP/traffic/headers" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "$API/$1")"
+            if [ "$status" != "200" ]; then
+              echo "::error title=Traffic capture failed::GET traffic/$1 returned HTTP $status. 401: the TRAFFIC_TOKEN secret has expired or is wrong. 403 or 404: it lacks Administration: Read-only on this repository."
+              exit 1
+            fi
+            jq -e . "$2" >/dev/null
+          }
+          (umask 077 && printf 'Authorization: Bearer %s\n' "$TRAFFIC_TOKEN" > headers)
+          trap 'rm -f "$RUNNER_TEMP/traffic/headers"' EXIT
+          fetch "views?per=day" views.json
+          fetch "clones?per=day" clones.json
+          fetch "popular/referrers" referrers.json
+          fetch "popular/paths" paths.json
+
+      - name: Record it on the data branch
+        if: steps.token.outputs.present == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          traffic="$RUNNER_TEMP/traffic"
+          work="$RUNNER_TEMP/traffic-data"
+          today="$(date -u +%F)"
+
+          git init -q "$work"
+          cd "$work"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "$SERVER_URL/$REPOSITORY.git"
+          # The same header actions/checkout sets; it stays in this throwaway repository.
+          git config "http.$SERVER_URL/.extraheader" "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+
+          if git ls-remote --exit-code --heads origin "$DATA_BRANCH" >/dev/null; then
+            git fetch -q --depth 1 origin "$DATA_BRANCH"
+            git checkout -q -b "$DATA_BRANCH" FETCH_HEAD
+          else
+            git checkout -q --orphan "$DATA_BRANCH"
+            {
+              echo "# Traffic data"
+              echo
+              echo "GitHub traffic for this repository, recorded weekly by"
+              echo "\`.github/workflows/traffic-capture.yml\` on the default branch."
+              echo "GitHub itself keeps only the last 14 days."
+              echo
+              echo "- \`daily.csv\`: one row per day."
+              echo "- \`captures/<year>/<date>.json\`: the full API answers of each run,"
+              echo "  including top referrers and paths."
+            } > README.md
+            git add README.md
+          fi
+
+          mkdir -p "captures/${today%%-*}"
+          jq -n \
+            --arg captured_at "$(date -u +%FT%TZ)" \
+            --arg repository "$REPOSITORY" \
+            --slurpfile views "$traffic/views.json" \
+            --slurpfile clones "$traffic/clones.json" \
+            --slurpfile referrers "$traffic/referrers.json" \
+            --slurpfile paths "$traffic/paths.json" \
+            '{captured_at: $captured_at, repository: $repository, views: $views[0], clones: $clones[0], referrers: $referrers[0], paths: $paths[0]}' \
+            > "captures/${today%%-*}/$today.json"
+
+          # One row per day. Days this run saw replace their earlier rows:
+          # the newest day is still being counted when it is first captured.
+          header="date,views,unique_views,clones,unique_clones"
+          jq -r -n \
+            --slurpfile views "$traffic/views.json" \
+            --slurpfile clones "$traffic/clones.json" \
+            '[($views[0].views // [])[] | {date: .timestamp[0:10], views: .count, unique_views: .uniques}]
+             + [($clones[0].clones // [])[] | {date: .timestamp[0:10], clones: .count, unique_clones: .uniques}]
+             | group_by(.date)[] | add
+             | [.date, .views // 0, .unique_views // 0, .clones // 0, .unique_clones // 0] | @csv' \
+            | tr -d '"' > new-rows.csv
+          { if [ -f daily.csv ]; then tail -n +2 daily.csv; fi; cat new-rows.csv; } \
+            | awk -F, 'NF == 5 { row[$1] = $0 } END { for (day in row) print row[day] }' \
+            | sort > merged.csv
+          { echo "$header"; cat merged.csv; } > daily.csv
+          rm -f new-rows.csv merged.csv
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::notice title=Traffic capture::Nothing new since the last run."
+            exit 0
+          fi
+          git commit -q -m "Traffic capture $today"
+          git push -q origin "HEAD:refs/heads/$DATA_BRANCH"
+          echo "::notice title=Traffic capture::Recorded $today; daily.csv on the $DATA_BRANCH branch now covers $(($(wc -l < daily.csv) - 1)) days."

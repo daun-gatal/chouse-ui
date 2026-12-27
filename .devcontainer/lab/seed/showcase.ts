@@ -1,7 +1,8 @@
 // Example content for every area of CHouse UI, so the lab looks like a team's
 // install rather than an empty one: teammates with different roles, a data
-// access policy, saved queries, dashboards, an alert rule, a scheduled report,
-// data-health promises (one of which breaks on purpose), and table context.
+// access policy, saved queries, dashboards, an alert channel and rule, a
+// scheduled report, data-health promises (one of which breaks on purpose), and
+// table context.
 //
 // Each area is its own step. Every step looks for what it would create (by
 // name) first, so running the loader again changes nothing. These steps are
@@ -46,9 +47,12 @@ export const DASHBOARD_TEMPLATES: ReadonlyArray<{ id: string; title: string }> =
   { id: "clickhouse-overview", title: "ClickHouse overview" },
   { id: "query-latency", title: "Query latency" },
   { id: "disk-and-tables", title: "Disk and tables" },
+  { id: "merges-and-parts", title: "Merges and parts" },
+  { id: "replication", title: "Replication" },
 ];
 
 export const SHOP_DASHBOARD = "Shop sales";
+export const ALERT_CHANNEL = "Lab alert sink";
 export const ALERT_RULE = "Lab fleet thresholds";
 export const SCHEDULED_REPORT = "Daily revenue by country";
 export const FRESHNESS_PROMISE = "Orders keep arriving";
@@ -190,20 +194,36 @@ export async function ensureDashboards(api: ChouseApi, connectionId: string): Pr
   return added.length > 0 ? `added ${added.join(", ")}` : "dashboards already present";
 }
 
-/** An enabled fleet threshold rule, unless one already exists (only one may be enabled). */
+async function alertChannelId(api: ChouseApi): Promise<string | undefined> {
+  const channels = await api.request("GET", "/api/alerting/channels");
+  return stringField((Array.isArray(channels) ? channels : []).find((c) => stringField(c, "name") === ALERT_CHANNEL), "id");
+}
+
+/**
+ * A webhook channel that delivers inside the lab: each notification becomes a
+ * row of `lab.alert_sink` on the default server, so nothing leaves the lab.
+ */
+export async function ensureAlertChannel(api: ChouseApi, sinkUrl: string): Promise<string> {
+  if (await alertChannelId(api)) return `"${ALERT_CHANNEL}" channel already present`;
+  await api.request("POST", "/api/alerting/channels", { name: ALERT_CHANNEL, type: "webhook", enabled: true, config: { url: sinkUrl } });
+  return `added the "${ALERT_CHANNEL}" channel`;
+}
+
+/** An enabled fleet threshold rule, unless one already exists (only one may be enabled). A new rule notifies the lab channel. */
 export async function ensureAlertRule(api: ChouseApi): Promise<string> {
   const rules = await api.request("GET", "/api/alerting/rules");
   const list = Array.isArray(rules) ? rules : [];
   if (list.some((r) => stringField(r, "sourceType") === "fleet_threshold" || stringField(r, "name") === ALERT_RULE)) {
     return "fleet alert rule already present";
   }
+  const channelId = await alertChannelId(api);
   await api.request("POST", "/api/alerting/rules", {
     name: ALERT_RULE,
     severity: "warning",
     enabled: true,
     sourceType: "fleet_threshold",
     config: { memoryPercent: 85, queryMemoryGb: 1, longQueryMin: 5, partsEtaMin: 60 },
-    channelIds: [],
+    channelIds: channelId ? [channelId] : [],
   });
   return `added "${ALERT_RULE}"`;
 }
@@ -314,15 +334,16 @@ export async function ensureTableContext(api: ChouseApi, connectionId: string): 
 }
 
 /** Names of the showcase steps, all optional in the loader's report. */
-export const SHOWCASE_STEPS = ["team", "data access", "saved queries", "dashboards", "alert rule", "scheduled report", "data health", "table context"] as const;
+export const SHOWCASE_STEPS = ["team", "data access", "saved queries", "dashboards", "alert channel", "alert rule", "scheduled report", "data health", "table context"] as const;
 
 /** Runs every showcase step and returns one result per area. */
-export async function runShowcase(api: ChouseApi, connectionId: string, password: string): Promise<StepResult[]> {
+export async function runShowcase(api: ChouseApi, connectionId: string, password: string, alertSinkUrl: string): Promise<StepResult[]> {
   return [
     await runStep("team", () => ensureTeam(api, password)),
     await runStep("data access", () => ensureAnalystPolicy(api, connectionId)),
     await runStep("saved queries", () => ensureSavedQueries(api, connectionId)),
     await runStep("dashboards", () => ensureDashboards(api, connectionId)),
+    await runStep("alert channel", () => ensureAlertChannel(api, alertSinkUrl)),
     await runStep("alert rule", () => ensureAlertRule(api)),
     await runStep("scheduled report", () => ensureScheduledReport(api, connectionId)),
     await runStep("data health", () => ensureDataHealth(api, connectionId)),
