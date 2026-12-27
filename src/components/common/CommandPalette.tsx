@@ -27,6 +27,8 @@ import {
   HardDrive,
   ArrowUpCircle,
   CalendarClock,
+  ChartColumn,
+  Stethoscope,
   type LucideIcon,
 } from "lucide-react";
 
@@ -53,6 +55,7 @@ import { getSessionId } from "@/api/client";
 import { cn } from "@/lib/utils";
 import { log } from "@/lib/log";
 import { explorerPath } from "@/lib/explorerPath";
+import { DASHBOARDS_ACCESS_PERMISSIONS } from "@/lib/navAccess";
 
 // Maximum items per section — keeps the palette skim-able even on dense DBs.
 const MAX_DATABASES = 8;
@@ -108,7 +111,10 @@ export default function CommandPalette({ open, onOpenChange }: CommandPalettePro
     setTimeout(fn, 0);
   };
 
-  const canViewFleet = hasPermission(RBAC_PERMISSIONS.CONNECTIONS_VIEW);
+  // Each destination is offered on the permission its route and dock entry ask for.
+  const canViewFleet = hasPermission(RBAC_PERMISSIONS.FLEET_VIEW);
+  const canViewDoctor = hasPermission(RBAC_PERMISSIONS.DOCTOR_VIEW);
+  const canViewDashboards = hasAnyPermission(DASHBOARDS_ACCESS_PERMISSIONS);
   const canViewExplorer = hasPermission(RBAC_PERMISSIONS.DB_VIEW) || hasPermission(RBAC_PERMISSIONS.TABLE_VIEW);
   const canViewMonitoring =
     hasPermission(RBAC_PERMISSIONS.LIVE_QUERIES_VIEW) ||
@@ -204,6 +210,26 @@ export default function CommandPalette({ open, onOpenChange }: CommandPalettePro
               <span className="ml-auto font-mono text-[10px] uppercase tracking-[0.14em] text-paper-faint">
                 All clusters
               </span>
+            </CommandItem>
+          )}
+
+          {canViewDoctor && (
+            <CommandItem
+              value="doctor fleet health check report scan"
+              onSelect={() => runAction(() => navigate("/doctor"))}
+            >
+              <Stethoscope className="mr-2 h-3.5 w-3.5 text-paper-dim" />
+              Doctor
+            </CommandItem>
+          )}
+
+          {canViewDashboards && (
+            <CommandItem
+              value="dashboards panels charts"
+              onSelect={() => runAction(() => navigate("/dashboards"))}
+            >
+              <ChartColumn className="mr-2 h-3.5 w-3.5 text-paper-dim" />
+              Dashboards
             </CommandItem>
           )}
 

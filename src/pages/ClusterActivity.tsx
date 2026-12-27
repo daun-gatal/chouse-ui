@@ -6,6 +6,7 @@ import { SkeletonRows } from "@/components/common/Skeletons";
 import { STATEMENT_LOGS_PERMISSION_HINT } from "@/components/common/StatementLogsNotice";
 import { PaginationBar } from "@/components/monitoring/PaginationBar";
 import { DdlSimulator } from "@/components/monitoring/DdlSimulator";
+import { NodeReadLabel } from "@/components/monitoring/NodeReadLabel";
 import {
   useMutations,
   useReplicationQueue,
@@ -20,7 +21,10 @@ import {
   type DistributionQueueRow,
   type DistributedDDLRow,
 } from "@/hooks/useMonitoringTimeline";
+import { useGuidedView } from "@/hooks/useGuidedView";
 import { cn } from "@/lib/utils";
+import { groupFailingMutations } from "./clusterMutations";
+import { MutationsTable } from "./MutationsTable";
 
 function formatLagSeconds(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "0s";
@@ -111,16 +115,10 @@ export default function ClusterActivityPage({
   autoRefresh = false,
   onRefreshChange,
 }: ClusterActivityPageProps) {
-  const [selectedView, setView] = useState<ClusterView>("mutations");
-  const guidedView = isClusterView(onboardingView) ? onboardingView : undefined;
-  const view = guidedView ?? selectedView;
+  const [view, setView] = useGuidedView<ClusterView>(isClusterView(onboardingView) ? onboardingView : undefined, "mutations");
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(0);
   const pageSize = 50;
-
-  useEffect(() => {
-    if (guidedView) setView(guidedView);
-  }, [guidedView]);
 
   const mutations = useMutations({ enabled: view === "mutations" });
   const replication = useReplicationQueue({ enabled: view === "replication" });
@@ -185,6 +183,10 @@ export default function ClusterActivityPage({
     [rows, startIndex, endIndex]
   );
 
+  // Groups come from every loaded mutation: search and paging must not turn
+  // the oldest of a group into a row that looks like it fails alone.
+  const mutationGroups = useMemo(() => groupFailingMutations(mutations.data ?? []), [mutations.data]);
+
   // Counts for header strip
   const stuckMutations = view === "mutations"
     ? (mutations.data ?? []).filter((m) => !m.is_done).length
@@ -236,6 +238,9 @@ export default function ClusterActivityPage({
               </button>
             );
           })}
+          <div className="ml-auto flex shrink-0 items-center pl-3">
+            <NodeReadLabel />
+          </div>
         </div>
 
         {/* Rationale strip */}
@@ -413,7 +418,7 @@ export default function ClusterActivityPage({
             ) : totalRows === 0 ? (
               <EmptyState view={view} hasSearch={!!searchTerm} />
             ) : view === "mutations" ? (
-              <MutationsTable rows={paginatedRows as MutationRow[]} />
+              <MutationsTable rows={paginatedRows as MutationRow[]} groups={mutationGroups} />
             ) : view === "replication" ? (
               <ReplicationTable rows={paginatedRows as ReplicationQueueRow[]} />
             ) : view === "topology" ? (
@@ -493,97 +498,6 @@ function EmptyState({ view, hasSearch }: { view: ClusterView; hasSearch: boolean
         {hasSearch ? "Adjust the search filter." : BODY[view]}
       </span>
     </div>
-  );
-}
-
-interface MutationsTableProps {
-  rows: MutationRow[];
-}
-
-function MutationsTable({ rows }: MutationsTableProps) {
-  return (
-    <table className="w-full text-[12px]">
-      <thead className="sticky top-0 z-10 bg-ink-200/90 backdrop-blur">
-        <tr className="border-b border-ink-500">
-          {["Status", "Database", "Table", "Command", "Progress", "Parts left", "Created", "Last failure"].map((h, i) => (
-            <th
-              key={h}
-              className={cn(
-                "px-3 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-paper-faint",
-                i === 5 ? "text-right" : "text-left"
-              )}
-            >
-              {h}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((m, i) => {
-          const isFailing = !!m.latest_fail_reason;
-          // Best-effort progress: 1 − remaining/total. Only meaningful while
-          // running (done rows render full; no denominator → no bar).
-          const pct =
-            m.is_done
-              ? 1
-              : m.total_parts > 0
-                ? Math.min(1, Math.max(0, 1 - m.parts_to_do / m.total_parts))
-                : null;
-          return (
-            <tr
-              key={`${m.mutation_id}-${i}`}
-              className="border-b border-ink-500/60 transition-colors hover:bg-ink-200/60"
-            >
-              <td className="px-3 py-1.5">
-                <StatusChip
-                  state={m.is_killed ? "killed" : m.is_done ? "done" : isFailing ? "failing" : "active"}
-                />
-              </td>
-              <td className="px-3 py-1.5 font-mono text-paper-muted">{m.database}</td>
-              <td className="px-3 py-1.5 text-paper">{m.table}</td>
-              <td
-                className="max-w-[420px] truncate px-3 py-1.5 font-mono text-paper"
-                title={m.command}
-              >
-                {m.command}
-              </td>
-              <td className="px-3 py-1.5">
-                {pct === null ? (
-                  <span className="font-mono text-paper-faint">—</span>
-                ) : (
-                  <div className="flex items-center gap-2 min-w-[120px]">
-                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-ink-300">
-                      <div
-                        className={cn(
-                          "h-full rounded-full",
-                          isFailing ? "bg-red-500" : m.is_done ? "bg-emerald-500" : "bg-brand"
-                        )}
-                        style={{ width: `${pct * 100}%` }}
-                      />
-                    </div>
-                    <span className="font-mono text-[11px] text-paper-muted tabular-nums">
-                      {Math.round(pct * 100)}%
-                    </span>
-                  </div>
-                )}
-              </td>
-              <td className="px-3 py-1.5 text-right font-mono text-paper">
-                {m.parts_to_do.toLocaleString()}
-              </td>
-              <td className="px-3 py-1.5 font-mono text-paper-muted whitespace-nowrap">
-                {m.create_time}
-              </td>
-              <td
-                className="max-w-[260px] truncate px-3 py-1.5 font-mono text-red-300"
-                title={m.latest_fail_reason}
-              >
-                {m.latest_fail_reason || "—"}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
   );
 }
 
@@ -712,12 +626,10 @@ function BlockedChip({
   );
 }
 
-function StatusChip({ state }: { state: "active" | "done" | "failing" | "killed" }) {
+function StatusChip({ state }: { state: "active" | "failing" }) {
   const map = {
     active: { label: "Active", tone: "border-amber-500/40 text-amber-300" },
-    done: { label: "Done", tone: "border-emerald-500/40 text-emerald-300" },
     failing: { label: "Failing", tone: "border-red-500/40 text-red-300" },
-    killed: { label: "Killed", tone: "border-paper-faint/40 text-paper-faint" },
   } as const;
   const c = map[state];
   return (

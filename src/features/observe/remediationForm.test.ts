@@ -13,6 +13,13 @@ describe("remediation form", () => {
     expect(buildParams("kill_query", { queryId: "q1" })).toEqual({ params: { type: "kill_query", queryId: "q1" } });
   });
 
+  it("builds a mutation kill from a table and a mutation id", () => {
+    expect(buildParams("kill_mutation", { database: "shop", table: "orders", mutationId: "" })).toEqual({ error: "Mutation id is required" });
+    expect(buildParams("kill_mutation", valuesFromParams("kill_mutation", { database: "shop", table: "orders", mutationId: "mutation_4.txt" }))).toEqual({
+      params: { type: "kill_mutation", database: "shop", table: "orders", mutationId: "mutation_4.txt" },
+    });
+  });
+
   it("coerces numbers, booleans, times and setting values", () => {
     expect(buildParams("optimize_partition", { database: "shop", table: "orders", partitionId: "202610", final: true })).toEqual({
       params: { type: "optimize_partition", database: "shop", table: "orders", partitionId: "202610", final: true },

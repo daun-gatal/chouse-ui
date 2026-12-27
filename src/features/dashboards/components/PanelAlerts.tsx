@@ -37,6 +37,7 @@ import { formatValue } from "@/lib/viz/units";
 import { RBAC_PERMISSIONS, useAuthStore, useRbacStore } from "@/stores";
 import { BTN_ICON, BTN_OUTLINE, BTN_PRIMARY, FIELD, FIELD_LABEL } from "@/components/charts/controlStyles";
 
+import { thresholdDefaults } from "../alertPresets";
 import { dashboardKeys } from "../hooks";
 import type { ViewState } from "../urlState";
 
@@ -60,15 +61,20 @@ function worstState(alerts: PanelAlertWithStatus[]): AlertState | null {
   return null;
 }
 
-/** A new alert watches the dock's active connection: the evaluator runs with no browser to ask. */
-function defaults(panel: ChartPanelInput, view: ViewState, connectionId: string, range: RelativeRange): AlertInput {
+/**
+ * A new alert watches the dock's active connection: the evaluator runs with no
+ * browser to ask. It starts at the threshold the panel already draws, so the
+ * alert and the colour agree; "> 0" only when the panel draws none.
+ */
+export function newAlertDefaults(panel: ChartPanelInput, view: ViewState, connectionId: string, range: RelativeRange): AlertInput {
+  const drawn = thresholdDefaults(panel.viz);
   return {
     name: `${panel.title} alert`,
-    severity: "warning",
+    severity: drawn?.severity ?? "warning",
     connectionId,
     channelIds: [],
     enabled: true,
-    config: { kind: "threshold", column: panel.viz.y[0] ?? "", reduce: "last", op: ">", value: 0, forEvaluations: 1, everyMinutes: 5, range, values: view.values },
+    config: { kind: "threshold", column: panel.viz.y[0] ?? "", reduce: "last", op: drawn?.op ?? ">", value: drawn?.value ?? 0, forEvaluations: 1, everyMinutes: 5, range, values: view.values },
   };
 }
 
@@ -271,7 +277,7 @@ export function PanelAlertsButton({ detail, panelId, panel, view }: Props): Reac
           {alerts.isError && <p role="alert" className="text-xs text-red-300">{alerts.error.message}</p>}
           {form ? (
             <AlertForm
-              initial={form.alert ? { name: form.alert.name, severity: form.alert.severity, connectionId: form.alert.connectionId, channelIds: form.alert.channelIds, enabled: form.alert.enabled, config: form.alert.config } : defaults(panel, view, activeConnectionId ?? "", "1h")}
+              initial={form.alert ? { name: form.alert.name, severity: form.alert.severity, connectionId: form.alert.connectionId, channelIds: form.alert.channelIds, enabled: form.alert.enabled, config: form.alert.config } : newAlertDefaults(panel, view, activeConnectionId ?? "", "1h")}
               panel={panel}
               onCancel={() => setForm(null)}
               onSubmit={(input) => save.mutate(input)}

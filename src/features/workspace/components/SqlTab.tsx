@@ -533,7 +533,7 @@ const SqlTab: React.FC<SqlTabProps> = ({ tabId }) => {
             {hasData && (
               <span className="ml-2 flex items-center gap-2 text-paper-faint">
                 <span>({resultData.length} rows)</span>
-                <DownloadDialog data={resultData} trigger={
+                <DownloadDialog data={resultData} sql={resultSql} trigger={
                   <Button variant="ghost" size="icon" className="h-5 w-5 rounded-xs p-0 text-paper-dim hover:bg-ink-300 hover:text-paper">
                     <Download className="h-3 w-3" />
                   </Button>

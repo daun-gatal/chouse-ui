@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { STATEMENT_LOGS_PERMISSION_HINT } from "@/components/common/StatementLogsNotice";
 import { useCanReadStatementLogs } from "@/hooks/useCanReadStatementLogs";
+import { useGuidedView } from "@/hooks/useGuidedView";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -55,6 +56,7 @@ import { Progress } from "@/components/ui/progress";
 import UPlotMetricItemComponent from "@/features/metrics/components/UPlotMetricItemComponent";
 import { ServerMemoryBreakdown } from "@/components/monitoring/ServerMemoryBreakdown";
 import { TopResourceQueriesPanel } from "@/components/monitoring/TopResourceQueriesPanel";
+import { NodeReadLabel } from "@/components/monitoring/NodeReadLabel";
 import { PartsPressureSummary, PartsPressureTable } from "@/components/monitoring/PartsPressurePanel";
 import ConnectionBreakdownPanel from "@/components/monitoring/ConnectionBreakdownPanel";
 import { useMetrics, useProductionMetrics, usePartsPressure } from "@/hooks";
@@ -441,12 +443,12 @@ export default function Metrics({
 
   const [internalRefreshInterval, setInternalRefreshInterval] = useState<number>(0);
   const [internalTimeRange, setInternalTimeRange] = useState<string>("1h");
-  const [selectedTab, setActiveTab] = useState<MetricsView>("overview");
   const guidedTab = isMetricsView(onboardingView)
     && (hasAdvancedMetrics || onboardingView === "overview")
     ? onboardingView
     : undefined;
-  const activeTab = guidedTab ?? selectedTab;
+  // `guide` says where to land and does not pin the tab (`useGuidedView`).
+  const [activeTab, setActiveTab] = useGuidedView<MetricsView>(guidedTab, "overview");
   const [isRefreshCooldown, setIsRefreshCooldown] = useState(false);
 
   const timeRange = internalTimeRange;
@@ -461,11 +463,7 @@ export default function Metrics({
     if (!hasAdvancedMetrics && activeTab !== "overview") {
       setActiveTab("overview");
     }
-  }, [hasAdvancedMetrics, activeTab]);
-
-  React.useEffect(() => {
-    if (guidedTab) setActiveTab(guidedTab);
-  }, [guidedTab]);
+  }, [hasAdvancedMetrics, activeTab, setActiveTab]);
 
   const intervalMinutes = getIntervalMinutes(timeRange);
 
@@ -1079,7 +1077,7 @@ export default function Metrics({
                   )}
                 >
                   <FileStack className="h-4 w-4" />
-                  Parts Pressure
+                  Parts pressure
                 </TabsTrigger>
                 <TabsTrigger
                   value="errors"
@@ -1148,16 +1146,19 @@ export default function Metrics({
               )}
             </TabsList>
 
-            {embedded && (
-              <MetricsRangeSelect
-                isPartsTab={activeTab === "parts"}
-                partsWindowMin={partsWindowMin}
-                onPartsWindowChange={setPartsWindowMin}
-                timeRange={internalTimeRange}
-                onTimeRangeChange={setInternalTimeRange}
-                triggerClassName="h-8 w-[130px] rounded-xs border-ink-500 bg-ink-100 font-mono text-[11px] text-paper"
-              />
-            )}
+            <div className="flex items-center gap-2">
+              <NodeReadLabel />
+              {embedded && (
+                <MetricsRangeSelect
+                  isPartsTab={activeTab === "parts"}
+                  partsWindowMin={partsWindowMin}
+                  onPartsWindowChange={setPartsWindowMin}
+                  timeRange={internalTimeRange}
+                  onTimeRangeChange={setInternalTimeRange}
+                  triggerClassName="h-8 w-[130px] rounded-xs border-ink-500 bg-ink-100 font-mono text-[11px] text-paper"
+                />
+              )}
+            </div>
           </div>
 
           {/* Overview Tab */}

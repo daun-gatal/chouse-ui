@@ -118,7 +118,7 @@ describe("PrivilegeReport", () => {
     expect(row.getAttribute("aria-expanded")).toBe("false");
     expect(row.textContent).toContain("3 other databases: change tables in 1, query only 1, some tables only 1.");
     await user.click(row);
-    expect(screen.getByText(/Data editing is only required on the default database \(analytics\)/)).toBeTruthy();
+    expect(screen.getByText(/Data editing is only checked on the default database \(analytics\)/)).toBeTruthy();
     expect(screen.getByText("Query and change")).toBeTruthy();
     expect(screen.getByText("Query only")).toBeTruthy();
     expect(screen.getByText("Some tables")).toBeTruthy();
@@ -255,6 +255,75 @@ describe("PrivilegeReport", () => {
       screen.getByRole("button", { name: "Copy" }).click();
     });
     expect(writeText).toHaveBeenLastCalledWith(OPTIONAL_ONLY.optionalGrantScript);
+  });
+
+  describe("for a login that can only read", () => {
+    const READ_ONLY_SCRIPT = "-- A read-only role for CHouse UI.\nCREATE ROLE IF NOT EXISTS chouse_readonly;\nGRANT SELECT ON system.* TO chouse_readonly;\nGRANT chouse_readonly TO reader;";
+    const READ_ONLY: ConnectionPrivilegeReport = {
+      ...OPTIONAL_ONLY,
+      optionalMissingCount: 5,
+      features: [
+        feature({}),
+        feature({
+          id: "data_editing", name: "Data editing", description: "Create, import, alter and drop tables", required: false, status: "missing",
+          missing: ["INSERT ON analytics.*"], grants: ["GRANT INSERT ON analytics.* TO reader;"],
+          withoutIt: ["Importing data from a file", "Scheduled queries that write their result to a table"],
+        }),
+        ACCESS_ADMIN,
+      ],
+      profileReadOnly: 1,
+      profileNote: "This login is read-only at the profile level (readonly = 1): CHouse cannot attach its usual limits and tags; attribution uses query ids.",
+      readOnlyRoleScript: READ_ONLY_SCRIPT,
+    };
+
+    it("can be saved, and names every optional feature that won't work", () => {
+      render(<PrivilegeReport report={READ_ONLY} blocked={false} isEditing={false} />);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText(/You can save it\. Data editing, ClickHouse access admin won't work: reader is missing 5 optional privileges\./)).toBeTruthy();
+      expect(screen.getAllByText("Optional")).toHaveLength(2);
+    });
+
+    it("lists what stops working under an optional feature, above its grants", async () => {
+      const user = userEvent.setup();
+      render(<PrivilegeReport report={READ_ONLY} blocked={false} isEditing={false} />);
+      expect(screen.queryByText("Importing data from a file")).toBeNull();
+      await user.click(screen.getByRole("button", { name: /Data editing/ }));
+      expect(screen.getByText(/You can save without it/)).toBeTruthy();
+      expect(screen.getByText("Importing data from a file")).toBeTruthy();
+      expect(screen.getByText("Scheduled queries that write their result to a table")).toBeTruthy();
+      expect(screen.getByText("GRANT INSERT ON analytics.* TO reader;")).toBeTruthy();
+      // A feature that came without the list just shows its grants.
+      await user.click(screen.getByRole("button", { name: /ClickHouse access admin/ }));
+      expect(screen.getAllByText(/You can save without it/)).toHaveLength(1);
+    });
+
+    it("says the profile is read-only", () => {
+      render(<PrivilegeReport report={READ_ONLY} blocked={false} isEditing={false} />);
+      expect(screen.getByText("Read-only profile")).toBeTruthy();
+      expect(screen.getByText(/readonly = 1\): CHouse cannot attach its usual limits and tags; attribution uses query ids/)).toBeTruthy();
+    });
+
+    it("offers the read-only role script to copy", async () => {
+      const user = userEvent.setup();
+      const writeText = vi.fn(async () => {});
+      mockClipboard(writeText);
+      render(<PrivilegeReport report={READ_ONLY} blocked={false} isEditing={false} />);
+      const row = screen.getByRole("button", { name: /Read-only role/ });
+      expect(row.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByText(/CREATE ROLE IF NOT EXISTS chouse_readonly/)).toBeNull();
+      await user.click(row);
+      expect(screen.getByText(/CREATE ROLE IF NOT EXISTS chouse_readonly/)).toBeTruthy();
+      await act(async () => {
+        screen.getByRole("button", { name: "Copy" }).click();
+      });
+      expect(writeText).toHaveBeenLastCalledWith(READ_ONLY_SCRIPT);
+    });
+
+    it("shows neither row on a report that has neither field", () => {
+      render(<PrivilegeReport report={OPTIONAL_ONLY} blocked={false} isEditing={false} />);
+      expect(screen.queryByText("Read-only profile")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Read-only role/ })).toBeNull();
+    });
   });
 
   it("when blocked, opens only the required failures and copies only the required grants", async () => {

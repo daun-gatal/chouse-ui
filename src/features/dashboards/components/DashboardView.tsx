@@ -70,6 +70,7 @@ import { NotAssignedNotice } from "./NotAssignedNotice";
 import { HeadingPanelCard, PanelCard, TextPanelCard, type TimeSpan } from "./PanelCard";
 import { PanelAlertsButton, useDashboardAlerts } from "./PanelAlerts";
 import { PanelEditor } from "./PanelEditor";
+import { RecommendedAlertsBanner } from "./RecommendedAlerts";
 import { ShareDialog } from "./ShareDialog";
 import { TextPanelDialog } from "./TextPanelDialog";
 import { ViewControls } from "./ViewControls";
@@ -482,6 +483,7 @@ export function DashboardView({ id }: { id: string }): React.ReactElement {
         <NotAssignedNotice scope={data.scope} activeConnectionName={activeConnectionName} />
       ) : (
         <>
+          {!editing && <RecommendedAlertsBanner detail={data} alerts={alerts.data} view={view} connectionId={activeConnectionId} />}
           <ViewControls
             dashboardId={id}
             variables={data.dashboard.variables}

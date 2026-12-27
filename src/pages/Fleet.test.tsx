@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,7 +6,7 @@ import FleetPage from "./Fleet";
 
 const mocks = vi.hoisted(() => {
   const connectionsQuery: {
-    data: Array<{ id: string; name: string; host: string; port: number }> | undefined;
+    data: Array<{ id: string; name: string; host: string; port: number; isActive?: boolean }> | undefined;
     error: Error | null;
     isError: boolean;
     isLoading: boolean;
@@ -42,7 +42,8 @@ vi.mock("@/hooks/useFleetMetrics", () => ({
 }));
 
 vi.mock("@/components/common/InfoDialog", () => ({ default: () => null }));
-vi.mock("@/features/fleet/components/FleetCard", () => ({ default: () => null }));
+vi.mock("@/features/fleet/components/FleetAttentionStrip", () => ({ default: () => <div data-testid="attention-strip" /> }));
+vi.mock("@/features/fleet/components/FleetCard", () => ({ default: () => <div data-testid="fleet-card" /> }));
 vi.mock("@/features/fleet/components/FleetRow", () => ({
   default: () => null,
   FleetListHeader: () => null,
@@ -108,5 +109,30 @@ describe("Fleet onboarding section targets", () => {
     render(<MemoryRouter><FleetPage /></MemoryRouter>);
 
     expectSectionTargetCount(1);
+  });
+});
+
+describe("Fleet needs-attention strip", () => {
+  beforeEach(() => {
+    mocks.connectionsQuery.data = undefined;
+    mocks.connectionsQuery.error = null;
+    mocks.connectionsQuery.isError = false;
+    mocks.connectionsQuery.isLoading = false;
+  });
+
+  it("sits above the connection cards", () => {
+    mocks.connectionsQuery.data = [{ id: "node-1", name: "Node 1", host: "node-1.local", port: 8123, isActive: true }];
+
+    render(<MemoryRouter><FleetPage /></MemoryRouter>);
+
+    const strip = screen.getByTestId("attention-strip");
+    const card = screen.getByTestId("fleet-card");
+    expect(strip.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("is not shown while there is no connection to report on", () => {
+    mocks.connectionsQuery.data = [];
+    render(<MemoryRouter><FleetPage /></MemoryRouter>);
+    expect(screen.queryByTestId("attention-strip")).toBeNull();
   });
 });

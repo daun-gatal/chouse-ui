@@ -262,7 +262,7 @@ function LoginForm({
     }
   };
 
-  /** Saved; still say so when an optional feature (ClickHouse access admin) isn't granted. */
+  /** Saved; still say so when an optional feature (data editing, say, or ClickHouse access admin) isn't granted. */
   const notifySaved = (title: string, report: ConnectionPrivilegeReport | undefined): void => {
     const optional = report ? optionalSummary(report) : null;
     if (optional) toast.warning(title, { description: `${optional} Test the login to see the grants.` });

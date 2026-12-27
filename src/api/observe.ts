@@ -84,6 +84,22 @@ export interface ColumnProfilePoint {
   top: unknown[];
 }
 
+/** A column queries filter on, with where it sits in the table's sorting key. */
+export interface DatasetFilterColumn {
+  column: string;
+  /** This column's filter hits over the hits of every column of the table: a share of filters, not of reads. */
+  share: number;
+  /** True when the column appears anywhere in the sorting key, as itself or inside an expression. */
+  inSortingKey: boolean;
+  /** 1-based position of the key expression that holds the column; null when it is not in the key. */
+  keyPosition?: number | null;
+  /** True when the key holds the column only inside an expression such as `toStartOfHour(ts)`. */
+  keyWrapped?: boolean;
+  keyExpression?: string | null;
+  /** The key's first expression, which every later key column sits behind. */
+  firstKeyExpression?: string | null;
+}
+
 export interface DatasetDetail {
   database: string;
   table: string;
@@ -112,7 +128,7 @@ export interface DatasetDetail {
   drift: Record<string, ColumnProfilePoint[]>;
   schemaHistory: Array<{ at: number; summary: string; details: Record<string, unknown> }>;
   usage: Array<{ kind: string; principals: number; reads: number; bytes: number }>;
-  filters: Array<{ column: string; share: number; inSortingKey: boolean }>;
+  filters: DatasetFilterColumn[];
   columns: string[];
   promises: Array<{ id: string; name: string; status: string; criticality: string }>;
 }
@@ -356,7 +372,12 @@ export interface Capacity {
     currency: string;
     perTibRead: number;
     perCpuHour: number;
-    byConsumer: Array<{ kind: string; id: string; label?: string; readBytes: number; cost: number }>;
+    /**
+     * `cost` is TiB read × `perTibRead` plus CPU-hours × `perCpuHour`.
+     * `cpuHours` is absent when a server from before CPU time was costed
+     * answers, as happens during a rolling upgrade: only the read part is known then.
+     */
+    byConsumer: Array<{ kind: string; id: string; label?: string; readBytes: number; cpuSeconds?: number; cpuHours?: number; cost: number }>;
   } | null;
 }
 

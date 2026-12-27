@@ -12,6 +12,7 @@ Query workspace UI: a drag-sortable tab bar rendering Home, SQL, Info and Schema
 - `[ResultChart.tsx:ResultChart]` - chart with spec editor and pin to dashboard
 - `[ExplainTab.tsx:default ExplainTab]`, `[VisualExplain.tsx:default VisualExplain]`, `[ASTView.tsx:default ASTView]`, `[PipelineView.tsx:default PipelineView]`, `[SyntaxView.tsx:default SyntaxView]`, `[ExplainInfoHeader.tsx:default ExplainInfoHeader]`
 - `[StatisticsDisplay.tsx:default StatisticsDisplay]`, `[EmptyQueryResult.tsx:default EmptyQueryResult]`
+- `[ExplainDatasetLink.tsx:ExplainDatasetLink]`, `[ExplainDatasetLink.tsx:readTableOf]` - the link from a plan's table read to that table's Datasets page
 
 ### Subdirectories
 
@@ -25,6 +26,8 @@ Query workspace UI: a drag-sortable tab bar rendering Home, SQL, Info and Schema
 - Truncation banner when rows >= `maxResultRows` `[SqlTab.tsx:renderResultsTab]`
 - Pin to dashboard gated by `PermissionGuard(DASHBOARDS_EDIT)` `[ResultChart.tsx:ResultChart]`
 - Home tab cannot be dragged or closed `[WorkspaceTabs.tsx:WorkspaceTabs]`
+- The Datasets link under a plan node's index filtering shows only with OBSERVE_VIEW and only on a `ReadFromMergeTree` node whose description is exactly `database.table`; a name that cannot be split with certainty gets no link `[ExplainDatasetLink.tsx:ExplainDatasetLink]` `[ExplainDatasetLink.tsx:readTableOf]`
+- The results download passes the SQL behind the shown result to `DownloadDialog`, so "Whole result" re-runs that statement and not the editor's current text `[SqlTab.tsx:SqlTab]`
 
 ## Side Effects
 
@@ -35,4 +38,4 @@ Query workspace UI: a drag-sortable tab bar rendering Home, SQL, Info and Schema
 
 ## Verification
 
-- No co-located tests; covered by `bun run typecheck` and the `src/features/workspace` suite: `bunx vitest run src/features/workspace`
+- `bunx vitest run src/features/workspace` (`ExplainDatasetLink.test.tsx` covers the link's visibility rule; the rest is covered by `bun run typecheck`)

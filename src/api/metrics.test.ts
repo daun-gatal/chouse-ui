@@ -12,6 +12,9 @@ import {
     getDiskMetrics,
     getTopTables,
     getPartsPressure,
+    getInsertSizes,
+    getNodeRead,
+    partsPressureState,
     simulateDdl,
 } from './metrics';
 
@@ -107,6 +110,74 @@ describe('Metrics API', () => {
         it('should respect limit parameter', async () => {
             const tables = await getTopTables(3);
             expect(tables.length).toBeLessThanOrEqual(3);
+        });
+    });
+
+    describe('partsPressureState', () => {
+        const base = { max_parts_in_partition: 10, parts_threshold: 3000, parts_to_delay_insert: 1000, max_avg_part_size_for_too_many_parts: 1073741824, avg_part_bytes: 4096 };
+
+        it('should keep the state the server sent', () => {
+            expect(partsPressureState({ ...base, state: 'delaying' })).toBe('delaying');
+            expect(partsPressureState({ ...base, max_parts_in_partition: 5000, state: 'not_applicable' })).toBe('not_applicable');
+        });
+
+        it('should derive the state from the thresholds when none was sent', () => {
+            expect(partsPressureState(base)).toBe('ok');
+            expect(partsPressureState({ ...base, max_parts_in_partition: 1000 })).toBe('delaying');
+            expect(partsPressureState({ ...base, max_parts_in_partition: 3000 })).toBe('rejecting');
+            expect(partsPressureState({ ...base, max_parts_in_partition: 5000, avg_part_bytes: 2 * 1073741824 })).toBe('not_applicable');
+            expect(partsPressureState({ ...base, max_parts_in_partition: 5000, avg_part_bytes: 2 * 1073741824, max_avg_part_size_for_too_many_parts: 0 })).toBe('rejecting');
+        });
+
+        it('should never report a threshold the row does not carry as passed', () => {
+            expect(partsPressureState({ max_parts_in_partition: 2000, parts_threshold: 3000 })).toBe('ok');
+            expect(partsPressureState({ state: 'nonsense', max_parts_in_partition: '1500', parts_threshold: '3000', parts_to_delay_insert: '1000' })).toBe('delaying');
+            expect(partsPressureState({})).toBe('ok');
+        });
+    });
+
+    describe('getInsertSizes', () => {
+        it('should ask for one table and return its distribution', async () => {
+            let search = '';
+            server.use(
+                http.get('/api/metrics/parts-pressure/insert-sizes', ({ request }) => {
+                    search = new URL(request.url).search;
+                    return HttpResponse.json({
+                        success: true,
+                        data: { available: true, reason: null, hours: 24, inserts: 3, small: 1, medium: 1, large: 1, median_rows: 3000, truncated: false },
+                    });
+                }),
+            );
+
+            const sizes = await getInsertSizes('default', 'events');
+
+            expect(sizes.inserts).toBe(3);
+            expect(new URLSearchParams(search).get('database')).toBe('default');
+            expect(new URLSearchParams(search).get('table')).toBe('events');
+        });
+
+        it('should return an unavailable answer as data, not as an error', async () => {
+            server.use(
+                http.get('/api/metrics/parts-pressure/insert-sizes', () => HttpResponse.json({
+                    success: true,
+                    data: { available: false, reason: 'part_log_missing', hours: 24, inserts: 0, small: 0, medium: 0, large: 0, median_rows: 0, truncated: false },
+                })),
+            );
+
+            const sizes = await getInsertSizes('default', 'events');
+
+            expect(sizes.available).toBe(false);
+            expect(sizes.reason).toBe('part_log_missing');
+        });
+    });
+
+    describe('getNodeRead', () => {
+        it('should return the node and the size of its cluster', async () => {
+            server.use(
+                http.get('/api/metrics/node', () => HttpResponse.json({ success: true, data: { host: 'ch-1a', nodes: 6, cluster: 'prod' } })),
+            );
+
+            expect(await getNodeRead()).toEqual({ host: 'ch-1a', nodes: 6, cluster: 'prod' });
         });
     });
 

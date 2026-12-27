@@ -20,6 +20,7 @@ import {
   type FleetSnapshotsResponse,
   type FleetConnectionSnapshot,
 } from "@/api";
+import { partsPressureState, type PartsPressureState } from "@/api/metrics";
 import type { ClickHouseConnection } from "@/api/rbac";
 
 const num = (v: unknown): number => {
@@ -55,6 +56,8 @@ export interface FleetSummary {
   sickReplicas: number;
   maxReplicaLagSeconds: number;
   maxLagReplica: string;
+  /** The replica exists but its table is outside the viewer's data access rules. */
+  maxLagReplicaHidden: boolean;
   uptimeSeconds: number;
   serverVersion: string;
 }
@@ -90,6 +93,7 @@ export async function fetchFleetSummary(connectionId: string): Promise<FleetSumm
     sickReplicas: num(row.sick_replicas),
     maxReplicaLagSeconds: num(row.max_replica_lag_seconds),
     maxLagReplica: String(row.max_lag_replica ?? ""),
+    maxLagReplicaHidden: row.max_lag_replica_hidden === true,
     uptimeSeconds: num(row.uptime_seconds),
     serverVersion: String(row.server_version ?? ""),
   };
@@ -125,6 +129,8 @@ export interface FleetLongestQuery {
   queryId: string;
   user: string;
   queryPreview: string;
+  /** True when the server left the statement out: the viewer may not read other people's statements. */
+  queryPreviewHidden?: boolean;
   elapsedSeconds: number;
   memoryUsage: number;
 }
@@ -151,6 +157,7 @@ export function useFleetLongestQuery(
         queryId: String(row.query_id ?? ""),
         user: String(row.user ?? ""),
         queryPreview: String(row.query_preview ?? ""),
+        queryPreviewHidden: row.query_preview_hidden === true,
         elapsedSeconds: num(row.elapsed_seconds),
         memoryUsage: num(row.memory_usage),
       };
@@ -168,6 +175,10 @@ export interface FleetLastException {
   eventTime: string;
   exceptionCode: number;
   exceptionPreview: string;
+  /** True when the server left the error text out: it quotes someone's statement. */
+  exceptionPreviewHidden?: boolean;
+  /** ClickHouse's name for the error (`UNKNOWN_TABLE`), sent when the text is left out and ended with one. */
+  exceptionName?: string | null;
   user: string;
   queryId: string;
 }
@@ -195,6 +206,8 @@ export function useFleetLastException(
         eventTime: String(row.event_time_str ?? ""),
         exceptionCode: num(row.exception_code),
         exceptionPreview: String(row.exception_preview ?? ""),
+        exceptionPreviewHidden: row.exception_preview_hidden === true,
+        exceptionName: typeof row.exception_name === "string" ? row.exception_name : null,
         user: String(row.user ?? ""),
         queryId: String(row.query_id ?? ""),
       };
@@ -327,6 +340,7 @@ export function summaryFromSnapshot(
     sickReplicas: num(row.sick_replicas),
     maxReplicaLagSeconds: num(row.max_replica_lag_seconds),
     maxLagReplica: String(row.max_lag_replica ?? ""),
+    maxLagReplicaHidden: row.max_lag_replica_hidden === true,
     uptimeSeconds: num(row.uptime_seconds),
     serverVersion: String(row.server_version ?? ""),
   };
@@ -344,6 +358,7 @@ export function longestQueryFromSnapshot(
     queryId: String(row.query_id ?? ""),
     user: String(row.user ?? ""),
     queryPreview: String(row.query_preview ?? ""),
+    queryPreviewHidden: row.query_preview_hidden === true,
     elapsedSeconds: num(row.elapsed_seconds),
     memoryUsage: num(row.memory_usage),
   };
@@ -364,6 +379,7 @@ export function topMemoryQueriesFromSnapshot(
     queryId: String(row.query_id ?? ""),
     user: String(row.user ?? ""),
     queryPreview: String(row.query_preview ?? ""),
+    queryPreviewHidden: row.query_preview_hidden === true,
     elapsedSeconds: num(row.elapsed_seconds),
     memoryUsage: num(row.memory_usage),
   }));
@@ -376,6 +392,7 @@ export interface FleetPartsPressure {
   partsThreshold: number;
   netPartsPerMin: number;
   etaMinutes: number;
+  state: PartsPressureState;
 }
 
 export function partsPressureFromSnapshot(
@@ -391,7 +408,16 @@ export function partsPressureFromSnapshot(
     partsThreshold: num(row.parts_threshold),
     netPartsPerMin: num(row.net_parts_per_min),
     etaMinutes: num(row.eta_minutes),
+    state: partsPressureState(row),
   }));
+}
+
+/** How many parts-pressure tables the server left out for this viewer. */
+export function hiddenPartsPressureRows(
+  snapshot: FleetConnectionSnapshot | undefined,
+): number {
+  const hidden = snapshot?.metrics.parts_pressure?.hiddenRows;
+  return typeof hidden === "number" && hidden > 0 ? hidden : 0;
 }
 
 export function lastExceptionFromSnapshot(
@@ -406,6 +432,8 @@ export function lastExceptionFromSnapshot(
     eventTime: String(row.event_time_str ?? ""),
     exceptionCode: num(row.exception_code),
     exceptionPreview: String(row.exception_preview ?? ""),
+    exceptionPreviewHidden: row.exception_preview_hidden === true,
+    exceptionName: typeof row.exception_name === "string" ? row.exception_name : null,
     user: String(row.user ?? ""),
     queryId: String(row.query_id ?? ""),
   };
@@ -451,6 +479,10 @@ export interface FleetExceptionEntry {
   eventTime: string;
   exceptionCode: number;
   exceptionPreview: string;
+  /** True when the server left the error text out: it quotes someone's statement. */
+  exceptionPreviewHidden?: boolean;
+  /** ClickHouse's name for the error (`UNKNOWN_TABLE`), sent when the text is left out and ended with one. */
+  exceptionName?: string | null;
   user: string;
   queryId: string;
 }
@@ -478,6 +510,8 @@ export function flattenFleetExceptions(
         eventTime: String(row.event_time_str ?? ""),
         exceptionCode: num(row.exception_code),
         exceptionPreview: String(row.exception_preview ?? ""),
+        exceptionPreviewHidden: row.exception_preview_hidden === true,
+        exceptionName: typeof row.exception_name === "string" ? row.exception_name : null,
         user: String(row.user ?? ""),
         queryId: String(row.query_id ?? ""),
       });
@@ -720,6 +754,8 @@ export function useFleetExceptions(
           eventTime,
           exceptionCode: num(r.exception_code),
           exceptionPreview: String(r.exception_preview ?? ""),
+          exceptionPreviewHidden: r.exception_preview_hidden === true,
+          exceptionName: typeof r.exception_name === "string" ? r.exception_name : null,
           user: String(r.user ?? ""),
           queryId,
         });

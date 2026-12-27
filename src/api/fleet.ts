@@ -7,6 +7,8 @@
  */
 
 import { api } from "./client";
+import type { Briefing } from "./chobi";
+import type { PartsPressureState } from "./metrics";
 
 export type FleetMetric =
   | "summary"
@@ -49,7 +51,9 @@ export interface FleetSummaryRow {
   open_mutations: number;
   sick_replicas: number;
   max_replica_lag_seconds: number;
-  max_lag_replica: string;
+  /** Null, with `max_lag_replica_hidden`, when the viewer's data access rules hide its table. */
+  max_lag_replica: string | null;
+  max_lag_replica_hidden?: boolean;
   uptime_seconds: number;
   server_version: string;
 }
@@ -57,7 +61,9 @@ export interface FleetSummaryRow {
 export interface FleetLongestQueryRow {
   query_id: string;
   user: string;
+  /** Empty, with `query_preview_hidden`, unless the viewer may read everyone's statements (`query:history:view:all`). */
   query_preview: string;
+  query_preview_hidden?: boolean;
   elapsed_seconds: number;
   memory_usage: number;
 }
@@ -65,7 +71,11 @@ export interface FleetLongestQueryRow {
 export interface FleetLastExceptionRow {
   event_time_str: string;
   exception_code: number;
+  /** Empty, with `exception_preview_hidden`, unless the viewer may read everyone's statements (`query:history:view:all`). */
   exception_preview: string;
+  exception_preview_hidden?: boolean;
+  /** ClickHouse's name for the error, sent with a hidden text that ended with one. */
+  exception_name?: string;
   user: string;
   query_id: string;
 }
@@ -91,6 +101,12 @@ export interface FleetPartsPressureRow {
   parts_threshold: number;
   net_parts_per_min: number;
   eta_minutes: number;
+  /** Absent from snapshots stored before the server reported the delay threshold. */
+  merges_per_min?: number;
+  parts_to_delay_insert?: number;
+  max_avg_part_size_for_too_many_parts?: number;
+  avg_part_bytes?: number;
+  state?: PartsPressureState;
 }
 
 // ============================================
@@ -111,7 +127,8 @@ export interface FleetConnectionSnapshot {
     top_memory_query?: { data: FleetLongestQueryRow[]; error: string | null };
     last_exception?: { data: FleetLastExceptionRow[]; error: string | null };
     schema_totals?: { data: FleetSchemaTotalsRow[]; error: string | null };
-    parts_pressure?: { data: FleetPartsPressureRow[]; error: string | null };
+    /** `hiddenRows` counts the tables the viewer's data access rules left out of `data`. */
+    parts_pressure?: { data: FleetPartsPressureRow[]; error: string | null; hiddenRows?: number };
   };
 }
 
@@ -123,6 +140,15 @@ export interface FleetSnapshotsResponse {
 
 export async function fetchFleetSnapshots(): Promise<FleetSnapshotsResponse> {
   return api.get<FleetSnapshotsResponse>("/fleet/snapshots");
+}
+
+/**
+ * What needs attention across the caller's connections: the briefing Chobi's
+ * Now tab shows, served on `fleet:view` so /fleet does not depend on AI. A 403
+ * means the caller may not see it at all.
+ */
+export async function fetchFleetBriefing(): Promise<Briefing> {
+  return api.get<Briefing>("/fleet/briefing");
 }
 
 export interface FleetHistoryEntry {

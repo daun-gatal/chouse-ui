@@ -127,6 +127,13 @@ export interface TopTableBySize {
   parts_count: number;
 }
 
+/**
+ * What ClickHouse does to an insert into the table right now. `not_applicable`:
+ * the parts of the worst partition average above the size guard, so neither
+ * threshold is applied.
+ */
+export type PartsPressureState = 'ok' | 'delaying' | 'rejecting' | 'not_applicable';
+
 export interface PartsPressureRow {
   database: string;
   table: string;
@@ -135,11 +142,81 @@ export interface PartsPressureRow {
   rows: number;
   bytes: number;
   merges_running: number;
+  /** New parts written by inserts, per minute. */
   insert_parts_per_min: number;
+  /** Parts merged away (the sources of finished merges), per minute. */
   merge_parts_per_min: number;
+  /** Finished merges per minute; each also writes one part. */
+  merges_per_min?: number;
+  /** Effective parts_to_throw_insert (the reject threshold). */
   parts_threshold: number;
+  /** Effective parts_to_delay_insert; 0 means inserts are never delayed. */
+  parts_to_delay_insert?: number;
+  /** Effective max_avg_part_size_for_too_many_parts in bytes; 0 means the guard is off. */
+  max_avg_part_size_for_too_many_parts?: number;
+  /** Average size in bytes of the active parts of the worst partition. */
+  avg_part_bytes?: number;
+  state?: PartsPressureState;
   net_parts_per_min: number;
   eta_minutes: number;
+}
+
+const PARTS_PRESSURE_STATES: readonly PartsPressureState[] = ['ok', 'delaying', 'rejecting', 'not_applicable'];
+
+function finiteOrZero(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * The state of a parts-pressure row. The server sends it; a row without one (a
+ * fleet snapshot stored before the server knew the delay threshold) is judged
+ * by the same rule from the numbers it does carry, and a threshold it does not
+ * carry cannot be passed.
+ */
+export function partsPressureState(row: {
+  state?: unknown;
+  max_parts_in_partition?: unknown;
+  parts_threshold?: unknown;
+  parts_to_delay_insert?: unknown;
+  max_avg_part_size_for_too_many_parts?: unknown;
+  avg_part_bytes?: unknown;
+}): PartsPressureState {
+  const sent = PARTS_PRESSURE_STATES.find((state) => state === row.state);
+  if (sent) return sent;
+  const worst = finiteOrZero(row.max_parts_in_partition);
+  const reject = finiteOrZero(row.parts_threshold);
+  const delay = finiteOrZero(row.parts_to_delay_insert);
+  const guard = finiteOrZero(row.max_avg_part_size_for_too_many_parts);
+  if (guard > 0 && finiteOrZero(row.avg_part_bytes) > guard) return 'not_applicable';
+  if (reject > 0 && worst >= reject) return 'rejecting';
+  if (delay > 0 && worst >= delay) return 'delaying';
+  return 'ok';
+}
+
+export type InsertSizesUnavailableReason = 'part_log_missing' | 'part_log_denied';
+
+/** Inserts into one table over the last `hours`, by rows written. */
+export interface InsertSizes {
+  available: boolean;
+  reason: InsertSizesUnavailableReason | null;
+  hours: number;
+  inserts: number;
+  /** Fewer than 1,000 rows. */
+  small: number;
+  /** 1,000 to 100,000 rows. */
+  medium: number;
+  /** More than 100,000 rows. */
+  large: number;
+  median_rows: number;
+  truncated: boolean;
+}
+
+/** The node that answers this connection and how many nodes its cluster lists. */
+export interface NodeRead {
+  host: string;
+  nodes: number;
+  cluster: string | null;
 }
 
 export interface DdlImpactEstimate {
@@ -437,6 +514,21 @@ export async function getPartsPressure(interval: number = 10): Promise<PartsPres
   return api.get<PartsPressureRow[]>('/metrics/parts-pressure', {
     params: { interval },
   });
+}
+
+/**
+ * Inserts into one table over the last 24 hours, by rows written. `available`
+ * is false (with a reason) when the server has no part log to read.
+ */
+export async function getInsertSizes(database: string, table: string): Promise<InsertSizes> {
+  return api.get<InsertSizes>('/metrics/parts-pressure/insert-sizes', {
+    params: { database, table },
+  });
+}
+
+/** Which node answers this connection, and the size of its cluster. */
+export async function getNodeRead(): Promise<NodeRead> {
+  return api.get<NodeRead>('/metrics/node');
 }
 
 /**

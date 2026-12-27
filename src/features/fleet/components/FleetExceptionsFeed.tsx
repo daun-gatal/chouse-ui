@@ -16,6 +16,7 @@ import {
   type FleetExceptionEntry,
 } from "@/hooks/useFleetMetrics";
 import { cn } from "@/lib/utils";
+import { exceptionText } from "./fleetCardTiles";
 
 interface FleetExceptionsFeedProps {
   connections: { id: string; name: string }[];
@@ -108,7 +109,7 @@ function ExceptionRow({ entry }: { entry: FleetExceptionEntry }) {
           </span>
         </div>
         <p className="mt-0.5 line-clamp-2 break-words text-[11px] leading-snug text-paper-muted">
-          {entry.exceptionPreview || "(no message)"}
+          {exceptionText(entry)}
         </p>
         {entry.user && (
           <span className="mt-0.5 inline-block font-mono text-[10px] uppercase tracking-[0.12em] text-paper-dim">

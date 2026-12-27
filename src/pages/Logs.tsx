@@ -76,6 +76,7 @@ import { OptimizeQueryDialog } from "@/components/common/OptimizeQueryDialog";
 import { SkeletonRows } from "@/components/common/Skeletons";
 import { STATEMENT_LOGS_PERMISSION_HINT, StatementLogsNotice } from "@/components/common/StatementLogsNotice";
 import { useCanReadStatementLogs } from "@/hooks/useCanReadStatementLogs";
+import { useGuidedView } from "@/hooks/useGuidedView";
 import { QueryTimelineChart } from "@/components/monitoring/QueryTimelineChart";
 import { PaginationBar } from "@/components/monitoring/PaginationBar";
 import type { TimelineBucket } from "@/hooks/useMonitoringTimeline";
@@ -421,9 +422,7 @@ export default function LogsPage({
     : timeRangeHours;
 
   // Sub-view inside Logs — flat query list, aggregated patterns, by-table, by-redash, or histogram.
-  const [selectedView, setView] = useState<LogsView>("queries");
-  const guidedView = isLogsView(onboardingView) ? onboardingView : undefined;
-  const view = guidedView ?? selectedView;
+  const [view, setView] = useGuidedView<LogsView>(isLogsView(onboardingView) ? onboardingView : undefined, "queries");
   const [histogramMetric, setHistogramMetric] = useState<HistogramMetric>("duration");
   const [patternSort, setPatternSort] = useState<QueryPatternSort>("total_duration_ms");
   const [patternPage, setPatternPage] = useState(0);
@@ -431,10 +430,6 @@ export default function LogsPage({
   const [byTablePage, setByTablePage] = useState(0);
   const [redashSort, setRedashSort] = useState<ByRedashSort>("total_duration_ms");
   const [redashPage, setRedashPage] = useState(0);
-
-  useEffect(() => {
-    if (guidedView) setView(guidedView);
-  }, [guidedView]);
 
   const {
     data: patterns = [],

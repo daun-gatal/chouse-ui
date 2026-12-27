@@ -23,7 +23,9 @@ import {
   summaryFromSnapshot,
   longestQueryFromSnapshot,
   lastExceptionFromSnapshot,
+  hiddenPartsPressureRows,
   partsPressureFromSnapshot,
+  type FleetPartsPressure,
   type FleetCardStatus,
 } from "@/hooks/useFleetMetrics";
 import type { FleetConnectionSnapshot } from "@/api/fleet";
@@ -38,6 +40,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { stateNow } from "@/components/monitoring/partsPressureView";
+import { exceptionText, partsEtaSub, QUERY_TEXT_PERMISSION_NOTE, replicaLagSub, statementText } from "./fleetCardTiles";
 import { cn, formatBytes, formatCompactNumber } from "@/lib/utils";
 import { log } from "@/lib/log";
 
@@ -95,6 +99,11 @@ function formatElapsed(seconds: number): string {
 }
 
 /** Server uptime → "5d 3h" / "3h 12m" / "47m" / "12s". */
+/** How full a table's worst partition is against its reject threshold. */
+function fillOf(parts: FleetPartsPressure): number {
+  return parts.partsThreshold > 0 ? parts.maxPartsInPartition / parts.partsThreshold : 0;
+}
+
 function formatUptime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "—";
   const d = Math.floor(seconds / 86400);
@@ -147,9 +156,15 @@ export default function FleetCard({
 
   // Worst (soonest) projected "too many parts" ETA across this node's tables —
   // parts pressure is snapshot-only on the fleet view. Diverging tables only.
-  const worstParts = partsPressureFromSnapshot(snapshot)
+  const partsPressure = partsPressureFromSnapshot(snapshot);
+  const worstParts = partsPressure
     .filter((p) => p.netPartsPerMin > 0 && p.etaMinutes >= 0)
     .sort((a, b) => a.etaMinutes - b.etaMinutes)[0];
+  // A table already past a threshold matters whether or not it is still
+  // growing: the fullest one is named on the tile's second line.
+  const pressedParts = partsPressure
+    .filter((p) => p.state === "delaying" || p.state === "rejecting")
+    .sort((a, b) => fillOf(b) - fillOf(a))[0];
 
   const effectiveSummary = snapshotSummary ?? summary.data;
   const effectiveLongest =
@@ -333,7 +348,7 @@ export default function FleetCard({
               <button
                 type="button"
                 className="flex flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-ink-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand"
-                aria-label={`Longest running query: ${effectiveLongest.queryPreview}`}
+                aria-label={`Longest running query: ${statementText(effectiveLongest)}`}
               >
                 <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-paper-dim">
                   Longest running
@@ -342,8 +357,8 @@ export default function FleetCard({
                   {formatElapsed(effectiveLongest.elapsedSeconds)}
                 </span>
                 <span className="truncate text-[11px] text-paper-muted">
-                  {effectiveLongest.user} · {effectiveLongest.queryPreview.slice(0, 36)}
-                  {effectiveLongest.queryPreview.length > 36 ? "…" : ""}
+                  {effectiveLongest.user} · {statementText(effectiveLongest).slice(0, 36)}
+                  {statementText(effectiveLongest).length > 36 ? "…" : ""}
                 </span>
               </button>
             </TooltipTrigger>
@@ -355,7 +370,7 @@ export default function FleetCard({
               <div className="mb-1 font-sans text-[10px] uppercase tracking-[0.14em] text-paper-dim">
                 {effectiveLongest.user} · {formatBytes(effectiveLongest.memoryUsage)} peak
               </div>
-              {effectiveLongest.queryPreview}
+              {effectiveLongest.queryPreviewHidden ? QUERY_TEXT_PERMISSION_NOTE : effectiveLongest.queryPreview}
             </TooltipContent>
           </Tooltip>
         ) : (
@@ -370,13 +385,18 @@ export default function FleetCard({
         <Tile
           label="Max replica lag"
           value={effectiveSummary ? `${effectiveSummary.maxReplicaLagSeconds.toFixed(1)}s` : "—"}
-          sub={effectiveSummary?.maxLagReplica || "no replicas"}
+          sub={replicaLagSub(effectiveSummary)}
           mono
         />
         <Tile
           label="Parts limit ETA"
           value={worstParts ? formatElapsed(worstParts.etaMinutes * 60) : "—"}
-          sub={worstParts ? `${worstParts.database}.${worstParts.table}` : "converging"}
+          sub={partsEtaSub(worstParts, partsPressure.length, hiddenPartsPressureRows(snapshot))}
+          note={
+            pressedParts
+              ? `${pressedParts.database}.${pressedParts.table} · ${stateNow(pressedParts.state) ?? pressedParts.state}`
+              : undefined
+          }
           mono
         />
         {effectiveException ? (
@@ -407,7 +427,8 @@ export default function FleetCard({
               <div className="mb-1 font-sans text-[10px] uppercase tracking-[0.14em] text-paper-dim">
                 exception #{effectiveException.exceptionCode} · {effectiveException.eventTime}
               </div>
-              {effectiveException.exceptionPreview}
+              {exceptionText(effectiveException)}
+              {effectiveException.exceptionPreviewHidden ? <div className="mt-1 font-sans text-paper-muted">{QUERY_TEXT_PERMISSION_NOTE}</div> : null}
             </TooltipContent>
           </Tooltip>
         ) : (
@@ -529,12 +550,14 @@ interface TileProps {
   label: string;
   value: string;
   sub?: string;
+  /** A second line under `sub`, for a condition that holds right now. */
+  note?: string;
   mono?: boolean;
   warn?: boolean;
   pulse?: boolean;
 }
 
-function Tile({ label, value, sub, mono, warn, pulse }: TileProps) {
+function Tile({ label, value, sub, note, mono, warn, pulse }: TileProps) {
   return (
     <div className="flex flex-col gap-1 px-4 py-3">
       <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-paper-dim">
@@ -555,6 +578,11 @@ function Tile({ label, value, sub, mono, warn, pulse }: TileProps) {
       </span>
       {sub && (
         <span className="truncate text-[11px] text-paper-muted">{sub}</span>
+      )}
+      {note && (
+        <span className="truncate text-[11px] text-amber-600 dark:text-amber-400" title={note}>
+          {note}
+        </span>
       )}
     </div>
   );

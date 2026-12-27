@@ -7,6 +7,7 @@
 
 import { useQuery, UseQueryOptions } from "@tanstack/react-query";
 import { queryApi } from "@/api";
+import { quoteStringLiteral } from "@/helpers/sqlUtils";
 import { useAuthStore } from "@/stores";
 import { useCanReadStatementLogs } from "./useCanReadStatementLogs";
 
@@ -811,11 +812,15 @@ export interface MutationRow {
   /** Table's current active-part count — progress denominator (0 if unknown). */
   total_parts: number;
   is_done: number;
-  /** 1 once the mutation has been KILLed. */
+  /** 1 once the mutation has been KILLed (0 where the server has no such column, before 24.x). */
   is_killed: number;
   latest_failed_part: string;
   latest_fail_reason: string;
   latest_fail_time: string;
+  /** Whether `latest_failed_part` is still waiting for this mutation; null when the server did not say. */
+  failed_part_pending: boolean | null;
+  /** The latest failure is at most 15 minutes old on the server's clock. */
+  fail_recent: boolean;
 }
 
 /**
@@ -838,6 +843,12 @@ export function useMutations(
       // with the column it was derived from in the same SELECT.
       // total_parts joins the table's current active-part count so the UI can
       // render approximate progress (1 − parts_to_do / total_parts).
+      // is_killed does not exist on ClickHouse 23.8, and naming a missing
+      // column fails the whole statement: COLUMNS('^is_killed$') selects it
+      // where it exists and nothing where it does not. It is unqualified
+      // because 23.8 rejects a qualified matcher next to a JOIN.
+      // A failure is judged current on the server (failed_part_pending,
+      // fail_recent) so the browser's clock and time zone play no part.
       const sql = `
         WITH active_parts AS (
           SELECT database, table, count() AS total_parts
@@ -854,10 +865,12 @@ export function useMutations(
           m.parts_to_do AS parts_to_do,
           coalesce(a.total_parts, 0) AS total_parts,
           m.is_done AS is_done,
-          m.is_killed AS is_killed,
           m.latest_failed_part AS latest_failed_part,
           m.latest_fail_reason AS latest_fail_reason,
-          formatDateTime(m.latest_fail_time, '%Y-%m-%d %H:%i:%S') AS latest_fail_time_str
+          formatDateTime(m.latest_fail_time, '%Y-%m-%d %H:%i:%S') AS latest_fail_time_str,
+          has(m.parts_to_do_names, m.latest_failed_part) AS failed_part_pending,
+          m.latest_fail_time >= now() - INTERVAL 15 MINUTE AS fail_recent,
+          COLUMNS('^is_killed$')
         FROM system.mutations m
         LEFT JOIN active_parts a ON m.database = a.database AND m.table = a.table
         WHERE m.is_done = 0 OR m.create_time >= now() - INTERVAL 7 DAY
@@ -878,9 +891,48 @@ export function useMutations(
         latest_failed_part: String(row.latest_failed_part ?? ""),
         latest_fail_reason: String(row.latest_fail_reason ?? ""),
         latest_fail_time: String(row.latest_fail_time_str ?? ""),
+        failed_part_pending: row.failed_part_pending == null ? null : num(row.failed_part_pending) === 1,
+        fail_recent: num(row.fail_recent) === 1,
       }));
     },
     staleTime: 30_000,
+    ...options,
+  });
+}
+
+/**
+ * How often ClickHouse tried and failed to mutate one part in the last hour,
+ * from system.part_log. A failed attempt is logged under the part it would
+ * have produced, so the source part is matched in `merged_from`. The query
+ * errors when part_log is switched off or the role cannot read it; the caller
+ * shows that as "unavailable" rather than as zero.
+ */
+export function useMutationFailedAttempts(
+  target: { database: string; table: string; part: string },
+  options?: Partial<UseQueryOptions<number, Error>>
+) {
+  const { activeConnectionId } = useAuthStore();
+
+  return useQuery({
+    queryKey: ["mutationFailedAttempts", target.database, target.table, target.part, activeConnectionId] as const,
+    queryFn: async () => {
+      const sql = `
+        SELECT count() AS attempts
+        FROM system.part_log
+        WHERE event_type = 'MutatePart'
+          AND error != 0
+          AND database = ${quoteStringLiteral(target.database)}
+          AND table = ${quoteStringLiteral(target.table)}
+          AND has(merged_from, ${quoteStringLiteral(target.part)})
+          AND event_date >= today() - 1
+          AND event_time >= now() - INTERVAL 1 HOUR
+      `;
+      const result = await queryApi.executeQuery(sql);
+      const rows = result.data as Array<Record<string, unknown>>;
+      return num(rows[0]?.attempts);
+    },
+    staleTime: 30_000,
+    retry: false,
     ...options,
   });
 }
