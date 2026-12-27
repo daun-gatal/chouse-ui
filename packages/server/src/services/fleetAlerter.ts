@@ -253,12 +253,14 @@ export function evaluateNode(metrics: Record<string, Record<string, unknown>[]>,
       const maxParts = Math.round(num(row.max_parts_in_partition));
       const threshold = Math.round(num(row.parts_threshold));
       const diverging = net > 0 && eta >= 0;
+      // What ClickHouse is already doing to inserts, when the row says so: an ETA alone reads as "not yet".
+      const now = row.state === "rejecting" ? ", rejecting inserts now" : row.state === "delaying" ? ", delaying inserts now" : "";
       out.push({
         ruleKey: "partspressure",
         instanceId: db && table ? `${db}.${table}` : table || db,
         metric: "parts pressure",
         summary: `~${fmtMinutes(eta)} to parts limit`,
-        detail: `${db}.${table} (${maxParts}/${threshold} parts, +${net.toFixed(1)}/min)`,
+        detail: `${db}.${table} (${maxParts}/${threshold} parts, +${net.toFixed(1)}/min${now})`,
         breaching: diverging && eta < rules.partsEtaMin,
         clearing: !diverging || eta > rules.partsEtaMin * PARTS_ETA_CLEAR_RATIO,
       });

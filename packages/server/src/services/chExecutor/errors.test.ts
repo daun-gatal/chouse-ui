@@ -88,6 +88,10 @@ describe("grant helpers", () => {
   it("reads the grant ClickHouse asks for, without the column list", () => {
     expect(requiredGrantFromError(GRANT)).toBe("SELECT ON shop.orders");
     expect(requiredGrantFromError("Authentication failed")).toBeNull();
+    // As the client hands it over: the error's name is not in the text.
+    expect(requiredGrantFromError("sel: Not enough privileges. To execute this query, it's necessary to have the grant SHOW SETTINGS PROFILES ON *.*. ")).toBe("SHOW SETTINGS PROFILES ON *.*");
+    expect(requiredGrantFromError("u: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(a, b) ON system.metric_log.")).toBe("SELECT ON system.metric_log");
+    expect(requiredGrantFromError("u: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON db.t. Then something else")).toBeNull();
   });
 
   it("lists the system tables a grant error names, and nothing for another error", () => {

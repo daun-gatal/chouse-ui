@@ -185,6 +185,105 @@ async function storedShapes(connectionId: string, now: number): Promise<Array<{ 
   });
 }
 
+/** One group of finished SELECTs from query_log: a table they read, who ran them, and on which day. */
+export interface UsageReadRow {
+  tbl: string;
+  src: string;
+  job_id: string;
+  pat_id: string;
+  rbac_user_id: string;
+  user: string;
+  client: string;
+  day_ms: number;
+  /** How many user tables each query of the group read. */
+  table_count: number;
+  reads: number;
+  /** The whole `read_bytes` of the group's queries, not this table's part. */
+  bytes: number;
+  /** The whole CPU time of the group's queries in seconds, not this table's part. */
+  cpu_seconds: number;
+}
+
+/**
+ * The bytes of a group that count towards its table.
+ *
+ * Attribution rule: query_log records one `read_bytes` per query, not per
+ * table, so a query that read N user tables gives each of them 1/N of its
+ * bytes. Summed over tables, every query is then counted exactly once, which
+ * is what a consumer's total (and its cost) needs; a table's figure is its
+ * equal share of the queries that touched it, not a measured per-table read.
+ * `reads` is not split: it stays the number of queries that touched the table.
+ */
+export function attributedBytes(row: Pick<UsageReadRow, "bytes" | "table_count">): number {
+  return tableShare(row.bytes, row.table_count);
+}
+
+/**
+ * The CPU seconds of a group that count towards its table: the same equal
+ * split as `attributedBytes`, because query_log has one CPU figure per query
+ * too. A consumer's total over its tables is then the CPU its queries used,
+ * each query counted once.
+ */
+export function attributedCpuSeconds(row: Pick<UsageReadRow, "cpu_seconds" | "table_count">): number {
+  return tableShare(row.cpu_seconds, row.table_count);
+}
+
+function tableShare(total: number, tableCount: number): number {
+  const tables = Number(tableCount);
+  const value = Number(total);
+  return (Number.isFinite(value) ? value : 0) / (tables > 0 ? tables : 1);
+}
+
+/**
+ * The finished SELECTs of a query_log window, grouped by table, reader and
+ * day. `ProfileEvents` is a Map on every supported server (checked on 23.8 and
+ * 25.8); a missing key reads as 0, so a build that does not count
+ * `OSCPUVirtualTimeMicroseconds` gives 0 CPU seconds, not an error.
+ */
+export function usageReadsQuery(): string {
+  return `
+      WITH arrayFilter(t -> NOT startsWith(t, 'system.') AND position(t, '.') > 0, tables) AS user_tables
+      SELECT arrayJoin(user_tables) AS tbl, length(user_tables) AS table_count,
+        JSONExtractString(log_comment, 'source') AS src, JSONExtractString(log_comment, 'job_id') AS job_id,
+        JSONExtractString(log_comment, 'pat_id') AS pat_id, ${ownerAccountSql()} AS rbac_user_id,
+        user, if(client_name != '', client_name, splitByChar(' ', http_user_agent)[1]) AS client,
+        toUnixTimestamp(toStartOfDay(event_time)) * 1000 AS day_ms, count() AS reads, sum(read_bytes) AS bytes,
+        sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1e6 AS cpu_seconds
+      FROM system.query_log
+      WHERE type = 'QueryFinish' AND query_kind = 'Select'
+        AND event_time > fromUnixTimestamp64Milli({since:Int64}) AND event_time <= fromUnixTimestamp64Milli({until:Int64}) AND ${NOT_OBSERVE}
+      GROUP BY tbl, table_count, src, job_id, pat_id, rbac_user_id, user, client, day_ms
+      LIMIT 200000`;
+}
+
+/** One obs_usage_rollups row's worth of a query_log group. */
+export interface UsageRollup {
+  database: string;
+  table: string;
+  principalKind: string;
+  principalId: string;
+  day: number;
+  reads: number;
+  readBytes: number;
+  cpuSeconds: number;
+}
+
+/** What a query_log group adds to its (table, reader, day) rollup. */
+export function usageRollup(row: UsageReadRow): UsageRollup {
+  const dot = row.tbl.indexOf(".");
+  const principal = principalOf(row);
+  return {
+    database: row.tbl.slice(0, dot),
+    table: row.tbl.slice(dot + 1),
+    principalKind: principal.kind,
+    principalId: principal.id,
+    day: Number(row.day_ms),
+    reads: Number(row.reads),
+    readBytes: attributedBytes(row),
+    cpuSeconds: attributedCpuSeconds(row),
+  };
+}
+
 export const usageCollector: ConnectionCollector = {
   name: "usage",
   scope: "connection",
@@ -196,27 +295,17 @@ export const usageCollector: ConnectionCollector = {
     const until = now - LOG_FLUSH_LAG_MS;
     const watermark = await ctx.getWatermark();
     const since = Math.max(watermark, now - READS_WINDOW_DAYS * DAY);
-    const rows = since >= until ? [] : await selectRows<{ tbl: string; src: string; job_id: string; pat_id: string; rbac_user_id: string; user: string; client: string; day_ms: number; reads: number; bytes: number }>(ctx.client, `
-      SELECT arrayJoin(arrayFilter(t -> NOT startsWith(t, 'system.') AND position(t, '.') > 0, tables)) AS tbl,
-        JSONExtractString(log_comment, 'source') AS src, JSONExtractString(log_comment, 'job_id') AS job_id,
-        JSONExtractString(log_comment, 'pat_id') AS pat_id, ${ownerAccountSql()} AS rbac_user_id,
-        user, if(client_name != '', client_name, splitByChar(' ', http_user_agent)[1]) AS client,
-        toUnixTimestamp(toStartOfDay(event_time)) * 1000 AS day_ms, count() AS reads, sum(read_bytes) AS bytes
-      FROM system.query_log
-      WHERE type = 'QueryFinish' AND query_kind = 'Select'
-        AND event_time > fromUnixTimestamp64Milli({since:Int64}) AND event_time <= fromUnixTimestamp64Milli({until:Int64}) AND ${NOT_OBSERVE}
-      GROUP BY tbl, src, job_id, pat_id, rbac_user_id, user, client, day_ms
-      LIMIT 200000`, { params: { since, until }, maxExecutionTime: 90 });
+    const rows = since >= until ? [] : await selectRows<UsageReadRow>(ctx.client, usageReadsQuery(), { params: { since, until }, maxExecutionTime: 90 });
 
     const statements: SQL[] = [];
-    for (const r of rows) {
-      const dot = r.tbl.indexOf(".");
-      const principal = principalOf(r);
+    for (const row of rows) {
+      const r = usageRollup(row);
       statements.push(sql`
-        INSERT INTO obs_usage_rollups (connection_id, database_name, table_name, principal_kind, principal_id, day, reads, read_bytes, filter_columns)
-        VALUES (${connectionId}, ${r.tbl.slice(0, dot)}, ${r.tbl.slice(dot + 1)}, ${principal.kind}, ${principal.id}, ${r.day_ms}, ${r.reads}, ${r.bytes}, '{}')
+        INSERT INTO obs_usage_rollups (connection_id, database_name, table_name, principal_kind, principal_id, day, reads, read_bytes, cpu_seconds, filter_columns)
+        VALUES (${connectionId}, ${r.database}, ${r.table}, ${r.principalKind}, ${r.principalId}, ${r.day}, ${r.reads}, ${r.readBytes}, ${r.cpuSeconds}, '{}')
         ON CONFLICT (connection_id, database_name, table_name, principal_kind, principal_id, day) DO UPDATE SET
-          reads = obs_usage_rollups.reads + ${r.reads}, read_bytes = obs_usage_rollups.read_bytes + ${r.bytes}
+          reads = obs_usage_rollups.reads + ${r.reads}, read_bytes = obs_usage_rollups.read_bytes + ${r.readBytes},
+          cpu_seconds = obs_usage_rollups.cpu_seconds + ${r.cpuSeconds}
       `);
     }
 

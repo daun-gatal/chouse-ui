@@ -1,7 +1,8 @@
 
-import { describe, it, expect, mock, beforeEach } from "bun:test";
+import { describe, it, expect, mock, beforeEach, afterEach } from "bun:test";
 
-import { createUser, getUserById, createRole, listRoles, createAuditLog, authenticateUser } from "./rbac";
+import { setAuditLoggerForTests } from "./auditSink";
+import { createUser, getUserById, createRole, listRoles, createAuditLog, createAuditLogWithContext, authenticateUser } from "./rbac";
 
 // Mock data
 const mockUser = {
@@ -246,6 +247,89 @@ describe("RBAC Service", () => {
             const callArgs = routerBuilder.values.mock.calls[0][0];
             expect(callArgs.usernameSnapshot).toBe("testuser");
             expect(callArgs.emailSnapshot).toBe("test@example.com");
+        });
+
+        describe("AUDIT_LOG_STDOUT", () => {
+            const previous = process.env.AUDIT_LOG_STDOUT;
+            let lines: Record<string, unknown>[] = [];
+
+            beforeEach(() => {
+                lines = [];
+                routerBuilder.values.mockClear();
+                setAuditLoggerForTests({ info: (line: unknown) => void lines.push(line as Record<string, unknown>) });
+            });
+
+            afterEach(() => {
+                setAuditLoggerForTests(null);
+                routerBuilder.values.mockImplementation(() => routerBuilder);
+                if (previous === undefined) delete process.env.AUDIT_LOG_STDOUT;
+                else process.env.AUDIT_LOG_STDOUT = previous;
+            });
+
+            it("writes one line per stored event when on, with the row's own id and time", async () => {
+                process.env.AUDIT_LOG_STDOUT = "true";
+                await createAuditLog("connection.update" as any, "user-123", {
+                    resourceType: "connection",
+                    resourceId: "conn-1",
+                    details: { password: "hunter2", host: "ch" },
+                    ipAddress: "10.0.0.7",
+                    requestId: "req-1",
+                });
+
+                expect(lines).toHaveLength(1);
+                const row = routerBuilder.values.mock.calls[0][0];
+                expect(lines[0]).toMatchObject({
+                    audit: true,
+                    auditId: row.id,
+                    timestamp: row.createdAt.toISOString(),
+                    actorId: "user-123",
+                    actorUsername: "testuser",
+                    actorEmail: null,
+                    action: "connection.update",
+                    outcome: "success",
+                    connectionId: "conn-1",
+                    requestId: "req-1",
+                    ip: null,
+                    details: { password: "[REDACTED]", host: "ch" },
+                });
+                // The request id is for the line only, and the row keeps what the caller wrote.
+                expect(row.requestId).toBeUndefined();
+                expect(row.details.password).toBe("hunter2");
+            });
+
+            it("writes nothing when off", async () => {
+                delete process.env.AUDIT_LOG_STDOUT;
+                await createAuditLog("test.action" as any, "user-123");
+                expect(routerBuilder.values).toHaveBeenCalledTimes(1);
+                expect(lines).toHaveLength(0);
+            });
+
+            it("fails as before, and writes no line, when the row cannot be stored", async () => {
+                process.env.AUDIT_LOG_STDOUT = "true";
+                routerBuilder.values.mockImplementation(() => {
+                    throw new Error("database is locked");
+                });
+                await expect(createAuditLog("test.action" as any, "user-123")).rejects.toThrow("database is locked");
+                expect(lines).toHaveLength(0);
+            });
+
+            it("still stores the row and succeeds when the log stream fails", async () => {
+                process.env.AUDIT_LOG_STDOUT = "true";
+                setAuditLoggerForTests({
+                    info: () => {
+                        throw new Error("stream closed");
+                    },
+                });
+                await createAuditLog("test.action" as any, "user-123");
+                expect(routerBuilder.values).toHaveBeenCalledTimes(1);
+            });
+
+            it("takes the request id from a Hono context", async () => {
+                process.env.AUDIT_LOG_STDOUT = "true";
+                const c = { req: { header: () => undefined }, get: (key: string) => (key === "requestId" ? "req-ctx" : undefined) };
+                await createAuditLogWithContext(c, "test.action" as any, "user-123");
+                expect(lines[0].requestId).toBe("req-ctx");
+            });
         });
     });
 

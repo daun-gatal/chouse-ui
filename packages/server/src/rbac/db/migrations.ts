@@ -23,6 +23,7 @@ import { AI_ASSISTANT_MIGRATIONS } from './aiAssistantMigrations';
 import { NOTIFY_MIGRATIONS } from './notifyMigrations';
 import { MCP_OAUTH_MIGRATIONS } from './mcpOAuthMigrations';
 import { CONNECTION_IDENTITY_MIGRATIONS } from './connectionIdentityMigrations';
+import { USAGE_COST_MIGRATIONS } from './usageCostMigrations';
 import { AI_USAGE_MIGRATIONS } from './aiUsageMigrations';
 import { DASHBOARDS_MIGRATIONS } from './dashboardsMigrations';
 import { DASHBOARDS_V2_MIGRATIONS } from './dashboardsV2Migrations';
@@ -57,7 +58,7 @@ export interface MigrationResult {
 // Current App Version
 // ============================================
 
-export const APP_VERSION = '1.78.0';
+export const APP_VERSION = '1.79.0';
 
 // ============================================
 // Error Helpers
@@ -4749,6 +4750,7 @@ export const MIGRATIONS: Migration[] = [
   ...NOTIFY_MIGRATIONS,
   ...MCP_OAUTH_MIGRATIONS,
   ...CONNECTION_IDENTITY_MIGRATIONS,
+  ...USAGE_COST_MIGRATIONS,
 ];
 
 // ============================================

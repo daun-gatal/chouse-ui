@@ -131,6 +131,12 @@ export interface ExecutorOptions {
   internal?: boolean;
   /** Settings every request of this handle carries unless the call overrides them. */
   defaults?: ClickHouseSettings;
+  /**
+   * Settings the client itself adds to every request (the pool's result
+   * ceilings). Set by the executor's own factories: on a `readonly = 1` login,
+   * where they cannot be sent, the executor keeps them while it reads.
+   */
+  baseSettings?: ClickHouseSettings;
 }
 
 export interface ResolvedTarget {

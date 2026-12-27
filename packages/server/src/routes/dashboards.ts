@@ -27,6 +27,7 @@ import { AUDIT_ACTIONS, PERMISSIONS } from "../rbac/schema/base";
 import { createAuditLogWithContext, listRoles } from "../rbac/services/rbac";
 import { getChannel } from "../services/alerting/store";
 import { AGENT_RECORDED_HEADER, agentContextFor } from "../services/agents/governance";
+import { recommendedAlerts } from "../services/dashboards/alertPresets";
 import * as alertStore from "../services/dashboards/alertStore";
 import { evaluate } from "../services/dashboards/alerts";
 import { getConnectionById, type ConnectionResponse } from "../rbac/services/connections";
@@ -253,7 +254,7 @@ async function detailResponse(c: Context, id: string): Promise<unknown> {
   const alertCounts: Record<string, number> = {};
   for (const alert of await alertStore.listAlerts({ dashboardId: id })) alertCounts[alert.panelId] = (alertCounts[alert.panelId] ?? 0) + 1;
   const scope = scopeView(detail.dashboard.connectionScope, await viewerConnections(viewerOf(c)));
-  return { ...detail, access, pinned: pinned.has(id), lint: lintOf(detail), alertCounts, scope };
+  return { ...detail, access, pinned: pinned.has(id), lint: lintOf(detail), alertCounts, recommendedAlerts: recommendedAlerts(detail.panels), scope };
 }
 
 function saveConflict(error: unknown): never {

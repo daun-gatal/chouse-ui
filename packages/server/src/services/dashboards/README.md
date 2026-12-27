@@ -14,6 +14,7 @@ Custom dashboards (ADR 0021, ADR 0023): the strict document spec, storage with v
 - Snapshots, annotations, baselines: `[snapshots.ts:createSnapshot]`, `[snapshots.ts:openSnapshot]`, `[snapshots.ts:deleteExpiredSnapshots]`, `[annotations.ts:loadAnnotations]`, `[annotations.ts:addNote]`, `[baseline.ts:runBaseline]`.
 - Rollups: `[rollup.ts:analyzeRollup]`, `[rollup.ts:rollupTarget]`, `[rollupAction.ts:switchPanelToRollup]`, `[rollupAction.ts:RollupPrecondition]`.
 - Templates and import: `[templates.ts:TEMPLATES]`, `[templates.ts:findTemplate]`, `[grafana.ts:convertGrafana]`.
+- Recommended alerts: `[templates.ts:AlertPreset]` (a template panel names one of its own display thresholds), `[templates.ts:TemplateAlertPreset]`, `[alertPresets.ts:recommendedAlerts]`, `[alertPresets.ts:RecommendedAlert]`.
 - AI: `[draft.ts:finalizeDraft]`, `[draftEvidence.ts:draftEvidence]`, `[draftSchemas.ts:DashboardDraftSchema]`, `[explain.ts:gatherEvidence]`, `[explainSchemas.ts:SpikeExplanationSchema]`.
 
 ## Invariants
@@ -26,6 +27,9 @@ Custom dashboards (ADR 0021, ADR 0023): the strict document spec, storage with v
 - Annotations read only the RBAC database, never ClickHouse (`[annotations.ts:loadAnnotations]`).
 - Lint findings never block a save and are never auto-applied (`[lint.ts:lintPanel]`).
 - Grafana import is a preview that saves nothing (`[grafana.ts:convertGrafana]`).
+- A template creates no alert. Its presets are only offered: `recommendedAlerts` returns rules without variable values, connection or channel, and the caller creates ordinary panel alerts through `[alertStore.ts:createAlert]` (`[alertPresets.ts:recommendedAlerts]`).
+- A dashboard does not store the template it came from. A preset applies to a chart panel that is not a fleet panel, runs the template panel's statement (compared trimmed), has the preset's column as its first y column and still has a display threshold of the preset's severity; the alert's value is that threshold as the panel has it now, compared with `>=`. Editing the statement, or removing that threshold, ends the recommendation (`[alertPresets.ts:recommendedAlerts]`).
+- Every preset fires only after at least 2 breaching checks in a row, and names a threshold its panel has; a preset that names a missing threshold throws when the module loads (`[templates.ts:presetsOf]`, `alertPresets.test.ts`).
 
 ## Side Effects
 - Writes `dashboards`, `dashboard_panels`, `dashboard_versions`, `dashboard_shares`, `dashboard_pins` (`[store.ts:createDashboard]`, `[store.ts:setShares]`, `[store.ts:pin]`); `dashboard_alerts`, `dashboard_alert_state`, `dashboard_alert_channels` (`[alertStore.ts:createAlert]`, `[alertStore.ts:saveStatus]`); `dashboard_reports`, `dashboard_report_channels` (`[reports.ts:createReport]`); `dashboard_snapshots` (`[snapshots.ts:createSnapshot]`); `dashboard_notes` (`[annotations.ts:addNote]`).

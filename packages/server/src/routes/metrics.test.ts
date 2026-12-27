@@ -17,6 +17,8 @@ const mockGetErrorMetrics = mock();
 const mockGetInsertThroughput = mock();
 const mockGetTopTablesBySize = mock();
 const mockGetPartsPressure = mock();
+const mockGetInsertSizes = mock();
+const mockGetNodeRead = mock();
 const mockGetDdlImpact = mock();
 const mockGetQueryLogs = mock();
 const mockExecuteQuery = mock();
@@ -38,6 +40,8 @@ class MockClickHouseService {
     getInsertThroughput = mockGetInsertThroughput;
     getTopTablesBySize = mockGetTopTablesBySize;
     getPartsPressure = mockGetPartsPressure;
+    getInsertSizes = mockGetInsertSizes;
+    getNodeRead = mockGetNodeRead;
     getDdlImpact = mockGetDdlImpact;
     getQueryLogs = mockGetQueryLogs;
     defaultDatabase = "default";
@@ -151,6 +155,8 @@ describe("Metrics Routes", () => {
         identity.isAdmin = true;
         mockGetTopTablesBySize.mockReset();
         mockGetPartsPressure.mockReset();
+        mockGetInsertSizes.mockReset();
+        mockGetNodeRead.mockReset();
         mockGetDdlImpact.mockReset();
         mockGetReplicationMetrics.mockReset();
         mockGetErrorMetrics.mockReset();
@@ -422,6 +428,89 @@ describe("Metrics Routes", () => {
             const body = await (await app.request("/metrics/parts-pressure", { headers: AUTH })).json();
 
             expect(body.data).toEqual([tableRow("pub", "events")]);
+        });
+
+        describe("GET /metrics/parts-pressure/insert-sizes", () => {
+            const sizes = { available: true, reason: null, hours: 24, inserts: 3, small: 1, medium: 1, large: 1, median_rows: 3000, truncated: false };
+            const url = "/metrics/parts-pressure/insert-sizes?database=pub&table=events";
+
+            it("returns the distribution for a table the caller may see", async () => {
+                asViewer();
+                allowedTables.add("pub.events");
+                mockGetInsertSizes.mockResolvedValue(sizes);
+
+                const res = await app.request(url, { headers: AUTH });
+
+                expect(res.status).toBe(200);
+                expect((await res.json()).data).toEqual(sizes);
+                expect(mockGetInsertSizes.mock.calls[0]).toEqual(["pub", "events"]);
+            });
+
+            it("lets an admin read any table", async () => {
+                mockGetInsertSizes.mockResolvedValue(sizes);
+
+                const res = await app.request("/metrics/parts-pressure/insert-sizes?database=finance&table=salaries", { headers: AUTH });
+
+                expect(res.status).toBe(200);
+            });
+
+            it("refuses a table the caller's data access rules hide, without reading it", async () => {
+                asViewer();
+                allowedTables.add("pub.events");
+
+                const res = await app.request("/metrics/parts-pressure/insert-sizes?database=finance&table=salaries", { headers: AUTH });
+
+                expect(res.status).toBe(403);
+                expect(mockGetInsertSizes).not.toHaveBeenCalled();
+            });
+
+            it("refuses a caller without a metrics permission", async () => {
+                asViewer([]);
+                allowedTables.add("pub.events");
+
+                const res = await app.request(url, { headers: AUTH });
+
+                expect(res.status).toBe(403);
+                expect(mockGetInsertSizes).not.toHaveBeenCalled();
+            });
+
+            it("rejects a request that names no table", async () => {
+                const res = await app.request("/metrics/parts-pressure/insert-sizes?database=pub", { headers: AUTH });
+
+                expect(res.status).toBe(400);
+                expect(mockGetInsertSizes).not.toHaveBeenCalled();
+            });
+
+            it("passes 'unavailable' through as a normal answer when part_log cannot be read", async () => {
+                const unavailable = { ...sizes, available: false, reason: "part_log_missing", inserts: 0, small: 0, medium: 0, large: 0, median_rows: 0 };
+                mockGetInsertSizes.mockResolvedValue(unavailable);
+
+                const res = await app.request(url, { headers: AUTH });
+
+                expect(res.status).toBe(200);
+                expect((await res.json()).data).toEqual(unavailable);
+            });
+        });
+
+        describe("GET /metrics/node", () => {
+            it("returns the node and its cluster size", async () => {
+                asViewer();
+                mockGetNodeRead.mockResolvedValue({ host: "ch-1a", nodes: 6, cluster: "prod" });
+
+                const res = await app.request("/metrics/node", { headers: AUTH });
+
+                expect(res.status).toBe(200);
+                expect((await res.json()).data).toEqual({ host: "ch-1a", nodes: 6, cluster: "prod" });
+            });
+
+            it("refuses a caller without metrics:view", async () => {
+                asViewer([]);
+
+                const res = await app.request("/metrics/node", { headers: AUTH });
+
+                expect(res.status).toBe(403);
+                expect(mockGetNodeRead).not.toHaveBeenCalled();
+            });
         });
 
         it("filters the table lists inside /metrics/production for a non-admin", async () => {

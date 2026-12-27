@@ -78,9 +78,13 @@ export function isReadOnlyError(error: unknown): boolean {
   return /\(READONLY\)/.test(messageOf(error));
 }
 
-/** "…necessary to have the grant SELECT(a, b) ON system.metric_log. (ACCESS_DENIED)" → "SELECT ON system.metric_log". */
+/**
+ * "…necessary to have the grant SELECT(a, b) ON system.metric_log. (ACCESS_DENIED)" → "SELECT ON system.metric_log".
+ * The client keeps the error's name apart from its text, so the sentence may
+ * also simply end there.
+ */
 export function requiredGrantFromError(message: string): string | null {
-  const match = /necessary to have the grant (.+?)\.\s*\(ACCESS_DENIED\)/s.exec(message);
+  const match = /necessary to have the grant (.+?)\.\s*(?:\(ACCESS_DENIED\)|$)/s.exec(message);
   if (!match) return null;
   return match[1].replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").trim();
 }
@@ -156,7 +160,7 @@ export function classifyClickHouseError(error: unknown, context: ErrorContext = 
         ? `This connection's ClickHouse user is read-only and refused the setting '${setting[1]}' that CHouse sends. A ClickHouse administrator can allow settings for it with readonly = 2.`
         : context.mode === "personal"
           ? "This statement would change data or settings, and it was sent as a read. Here it must be a read: you did not write it, or you may only read. If it is a SELECT with a FORMAT clause, remove the clause."
-          : "This statement would change data or settings, and it was sent read-only. You may only read here; ask an admin for write access if you need it.",
+          : "This statement would change data or settings, and it was sent read-only. You may only read here; ask an admin for write access if you need it. If you do have write access, this connection's ClickHouse user is itself read-only: Test the connection in Admin › Connections to see.",
     };
   }
   return null;

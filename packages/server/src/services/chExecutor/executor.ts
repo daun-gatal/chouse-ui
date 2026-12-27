@@ -8,11 +8,13 @@
 import { createClient, type ClickHouseClient, type ClickHouseSettings, type DataFormat, type ResultSet } from "@clickhouse/client";
 
 import { AppError, type ConnectionConfig } from "../../types";
+import { cappedBody, cappedResult, planBareRead, resultLimits } from "./bareResult";
 import { CheckedStatement } from "./checked";
-import { ClientManager, type ClientLane } from "./clientPool";
+import { ClientManager, POOL_BASE_SETTINGS, type ClientLane } from "./clientPool";
 import { connectionUnavailable, identityOfConnection, requestIdentity, type RequestIdentity } from "./identity";
 import { importAs, IMPORT_SESSION_SECONDS } from "./importSession";
 import { wrapBuilt } from "./impersonate";
+import { bareSettings, forgetReadOnly, knownReadOnly, probeSaysReadOnly, READ_ONLY_PROBE, refusedSetting, rememberReadOnly, timeLimitMs } from "./profileReadOnly";
 import { makeQueryId } from "./queryId";
 import { buildSession, type ChSession } from "./session";
 import { ensureCreateChecked } from "./selfTest";
@@ -169,6 +171,102 @@ export function executorOverClient(
       throw connectionUnavailable(`This connection is not available: ${error instanceof Error ? error.message : String(error)}`, identity);
     }
   };
+  /** One request, given the settings to carry, whether to send the quota key, and the signal that stops it. */
+  type Send<T> = (settings: ClickHouseSettings, withKey: boolean, signal: AbortSignal | undefined) => Promise<T>;
+  /**
+   * Ask the server, with no settings, whether this login's profile is
+   * `readonly = 1`, and remember the answer. The refusal alone does not say:
+   * typed text sent as a read gets the same error for its own `SETTINGS`.
+   */
+  const confirmReadOnly = async (client: ClientLike, role: string | undefined): Promise<boolean> => {
+    let readOnly = false;
+    try {
+      const result = await sendWithQuotaKey(client, (withKey) => client.query({ query: READ_ONLY_PROBE, format: "JSONEachRow", ...envelope(makeQueryId(serviceActor("health-check"), undefined, true), bareSettings({}), withKey, role) }), true);
+      readOnly = probeSaysReadOnly(await result.json());
+    } catch {
+      // Nothing is known, so the refusal the caller holds stands and nothing is remembered.
+      return false;
+    }
+    rememberReadOnly(client, role ?? "", readOnly);
+    return readOnly;
+  };
+  /** Best effort: the server keeps running a statement whose request was dropped. A login may always stop its own statements. */
+  const stopOwn = (queryId: string, role: string | undefined): void => {
+    clientFor("service")
+      .command({ query: "KILL QUERY WHERE query_id = {qid:String}", query_params: { qid: queryId }, query_id: makeQueryId(serviceActor("stop-query"), undefined, true), clickhouse_settings: bareSettings({}), ...(role ? { role } : {}) })
+      .catch(() => undefined);
+  };
+  /**
+   * A request on a `readonly = 1` login: no settings, and the time limit it
+   * asked for is kept here, since ClickHouse cannot be given it. The limit
+   * runs until the request answers; reading a streamed result is not timed.
+   */
+  const sendBare = async <T>(client: ClientLike, role: string | undefined, queryId: string, settings: ClickHouseSettings, canResend: boolean, signal: AbortSignal | undefined, send: Send<T>): Promise<T> => {
+    const bare = bareSettings(settings);
+    const limitMs = timeLimitMs(settings);
+    const limit = new AbortController();
+    let timedOut = false;
+    const timer = limitMs === null ? null : setTimeout(() => {
+      timedOut = true;
+      limit.abort();
+    }, limitMs);
+    const stopOn = timer === null ? signal : signal ? AbortSignal.any([signal, limit.signal]) : limit.signal;
+    try {
+      return await sendWithQuotaKey(client, (withKey) => send(bare, withKey, stopOn), canResend);
+    } catch (error) {
+      if (timedOut && limitMs !== null) {
+        stopOwn(queryId, role);
+        throw new AppError(
+          `This statement ran longer than its ${Math.round(limitMs / 1000)}-second limit and was stopped. This connection's ClickHouse user is read-only at the profile level (readonly = 1), so CHouse keeps the limit itself.`,
+          "QUERY_TIMEOUT",
+          "timeout",
+          408,
+        );
+      }
+      // The profile may have changed since it was confirmed; the next request finds out again.
+      if (refusedSetting(error) !== null) forgetReadOnly(client, role ?? "");
+      throw error;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  };
+  /**
+   * Send a request, and when the login turns out to be read-only at the
+   * profile level, send it without settings. A login that takes settings
+   * never reaches the second half: its requests go out exactly as before.
+   * A request run as a person's own ClickHouse user is not handled here.
+   */
+  const dispatch = async <T>(client: ClientLike, resolved: RequestIdentity, queryId: string, settings: ClickHouseSettings, canResend: boolean, signal: AbortSignal | undefined, send: Send<T>, sendBareAs: Send<T> = send): Promise<T> => {
+    const asGiven = (): Promise<T> => sendWithQuotaKey(client, (withKey) => send(settings, withKey, signal), canResend);
+    if (resolved.executeAs) return asGiven();
+    const roleKey = resolved.role ?? "";
+    if (knownReadOnly(client, roleKey) !== true) {
+      try {
+        return await asGiven();
+      } catch (error) {
+        if (refusedSetting(error) === null || knownReadOnly(client, roleKey) === false) throw error;
+        // A body that is a stream cannot be sent twice; the answer is still remembered for the next request.
+        if (!(await confirmReadOnly(client, resolved.role)) || !canResend) throw error;
+      }
+    }
+    return sendBare(client, resolved.role, queryId, settings, canResend, signal, sendBareAs);
+  };
+  /**
+   * A read on a `readonly = 1` login. The server cannot be given the result
+   * ceilings or the 64-bit quoting the request asked for, so the answer is
+   * read under them here (`bareResult.ts`): at a ceiling the read ends and the
+   * statement is stopped.
+   */
+  const bareQuery = <Format extends DataFormat>(client: ClientLike, resolved: RequestIdentity, queryId: string, settings: ClickHouseSettings, call: QueryArgs<Format>): Send<ResultSet<Format>> => {
+    const format: DataFormat = call.format ?? "JSON";
+    const plan = planBareRead(format, settings, options.baseSettings);
+    const rows = client as { query(params: QueryArgs<DataFormat>): Promise<ResultSet<"JSONEachRow">> };
+    return async (sent, withKey, signal) => {
+      const startedAt = performance.now();
+      const answer = await rows.query({ ...call, format: plan.wireFormat, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) });
+      return cappedResult(answer, format as Format, plan, () => stopOwn(queryId, resolved.role), startedAt);
+    };
+  };
   /** Text CHouse built, and its settings, as this request sends them. */
   const built = (resolved: RequestIdentity, query: string, given: ClickHouseSettings | undefined): { query: string; settings: ClickHouseSettings } => {
     const settings = settingsFor(actor, options, given);
@@ -200,11 +298,12 @@ export function executorOverClient(
     actor,
     async query<Format extends DataFormat = "JSON">(args: QueryArgs<Format>): Promise<ResultSet<Format>> {
       const clean = withoutOwned(args);
-      const client = clientFor(lane) as { query(params: QueryArgs<Format>): Promise<ResultSet<Format>> };
+      const client = clientFor(lane);
+      const typed = client as { query(params: QueryArgs<Format>): Promise<ResultSet<Format>> };
       const queryId = idFor(clean.query_id);
       const resolved = await resolve();
       const { query, settings } = built(resolved, clean.query, clean.clickhouse_settings);
-      return sendWithQuotaKey(client, (withKey) => client.query({ ...clean, query, ...envelope(queryId, settings, withKey, resolved.role) }), true);
+      return dispatch(client, resolved, queryId, settings, true, clean.abort_signal, (sent, withKey, signal) => typed.query({ ...clean, query, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) }), bareQuery(client, resolved, queryId, settings, { ...clean, query }));
     },
     async command(args: CommandArgs) {
       const clean = withoutOwned(args);
@@ -212,7 +311,7 @@ export function executorOverClient(
       const queryId = idFor(clean.query_id);
       const resolved = await resolve();
       const { query, settings } = built(resolved, clean.query, clean.clickhouse_settings);
-      return sendWithQuotaKey(client, (withKey) => client.command({ ...clean, query, ...envelope(queryId, settings, withKey, resolved.role) }), true);
+      return dispatch(client, resolved, queryId, settings, true, clean.abort_signal, (sent, withKey, signal) => client.command({ ...clean, query, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) }));
     },
     async exec(args: ExecArgs) {
       const clean = withoutOwned(args);
@@ -220,7 +319,12 @@ export function executorOverClient(
       const queryId = idFor(clean.query_id);
       const resolved = await resolve();
       const { query, settings } = built(resolved, clean.query, clean.clickhouse_settings);
-      return sendWithQuotaKey(client, (withKey) => client.exec({ ...clean, query, ...envelope(queryId, settings, withKey, resolved.role) }), true);
+      const send = (sent: ClickHouseSettings, withKey: boolean, signal: AbortSignal | undefined): ReturnType<ClientLike["exec"]> => client.exec({ ...clean, query, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) });
+      // A raw body has no rows the executor can count; its size ceiling is still kept on a `readonly = 1` login.
+      return dispatch(client, resolved, queryId, settings, true, clean.abort_signal, send, async (sent, withKey, signal) => {
+        const answer = await send(sent, withKey, signal);
+        return { ...answer, stream: cappedBody(answer.stream, resultLimits(settings, options.baseSettings), () => stopOwn(queryId, resolved.role)) };
+      });
     },
     async insert<T>(args: InsertArgs<T>) {
       const clean = withoutOwned(args);
@@ -238,16 +342,17 @@ export function executorOverClient(
           },
         });
       }
-      return sendWithQuotaKey(client, (withKey) => client.insert({ ...clean, ...envelope(queryId, settings, withKey, resolved.role) }), false);
+      return dispatch(client, resolved, queryId, settings, false, clean.abort_signal, (sent, withKey, signal) => client.insert({ ...clean, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) }));
     },
     async queryChecked<Format extends DataFormat = "JSON">(statement: CheckedStatement, args: CheckedQueryArgs<Format> = {}): Promise<ResultSet<Format>> {
       const { readOnlyFeature, ...rest } = withoutText(withoutOwned(args));
-      const client = clientFor(lane) as { query(params: QueryArgs<Format>): Promise<ResultSet<Format>> };
+      const client = clientFor(lane);
+      const typed = client as { query(params: QueryArgs<Format>): Promise<ResultSet<Format>> };
       const queryId = idFor(rest.query_id);
       const resolved = await resolve();
       const { query, settings } = checked(resolved, statement, rest.clickhouse_settings, readOnlyFeature);
       const call = { ...rest, query, ...(statement.params ? { query_params: statement.params } : {}) } as QueryArgs<Format>;
-      return sendWithQuotaKey(client, (withKey) => client.query({ ...call, ...envelope(queryId, settings, withKey, resolved.role) }), true);
+      return dispatch(client, resolved, queryId, settings, true, call.abort_signal, (sent, withKey, signal) => typed.query({ ...call, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) }), bareQuery(client, resolved, queryId, settings, call));
     },
     async commandChecked(statement: CheckedStatement, args: CheckedCommandArgs = {}) {
       const { readOnlyFeature, ...rest } = withoutText(withoutOwned(args));
@@ -256,7 +361,7 @@ export function executorOverClient(
       const resolved = await resolve();
       const { query, settings } = checked(resolved, statement, rest.clickhouse_settings, readOnlyFeature);
       const call: CommandArgs = { ...rest, query, ...(statement.params ? { query_params: statement.params } : {}) };
-      return sendWithQuotaKey(client, (withKey) => client.command({ ...call, ...envelope(queryId, settings, withKey, resolved.role) }), true);
+      return dispatch(client, resolved, queryId, settings, true, call.abort_signal, (sent, withKey, signal) => client.command({ ...call, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) }));
     },
     async ping(): Promise<boolean> {
       return (await clientFor(lane).ping()).success;
@@ -277,13 +382,13 @@ export function executorOverClient(
             const queryId = idFor(args.query_id);
             const resolved = await forSession();
             const { query, settings } = built(resolved, args.query, args.clickhouse_settings);
-            return sendWithQuotaKey(client, (withKey) => client.query({ ...args, query, ...envelope(queryId, settings, withKey, resolved.role) }), true);
+            return dispatch(client, resolved, queryId, settings, true, args.abort_signal, (sent, withKey, signal) => client.query({ ...args, query, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) }), bareQuery(client, resolved, queryId, settings, { ...args, query }));
           },
           command: async (args) => {
             const queryId = idFor(args.query_id);
             const resolved = await forSession();
             const { query, settings } = built(resolved, args.query, args.clickhouse_settings);
-            return sendWithQuotaKey(client, (withKey) => client.command({ ...args, query, ...envelope(queryId, settings, withKey, resolved.role) }), true);
+            return dispatch(client, resolved, queryId, settings, true, args.abort_signal, (sent, withKey, signal) => client.command({ ...args, query, abort_signal: signal, ...envelope(queryId, sent, withKey, resolved.role) }));
           },
         },
         signal,
@@ -320,7 +425,7 @@ export function executorForConfig(config: ConnectionConfig, actor: Actor, option
     const stand = testClient;
     return executorOverClient(() => stand(undefined, config) as ClientLike, actor, { ...options, identity: options.identity ?? config.identity, login: config.username });
   }
-  return executorOverClient((lane) => ClientManager.getInstance().getClient(config, lane), actor, { ...options, identity: options.identity ?? config.identity, login: config.username });
+  return executorOverClient((lane) => ClientManager.getInstance().getClient(config, lane), actor, { ...options, identity: options.identity ?? config.identity, login: config.username, baseSettings: POOL_BASE_SETTINGS });
 }
 
 /** The stored login of a connection, as a client config. */

@@ -12,6 +12,7 @@ Remediation (ADR 0016 §8): a closed catalog of typed fix actions, the propose -
 
 ## Invariants
 - SQL is generated from validated parameters only, never free-form text (`[catalog.ts:buildAction]`).
+- `kill_mutation` is high impact (class 2, no rollback, not window-only): it kills exactly one mutation, matched by database, table and mutation id as string literals built with `quoteStringLiteral`, never `ON CLUSTER` because a mutation id belongs to one shard (its replica set); its schema is strict and its verification probe counts that mutation while it is unfinished (`[catalog.ts:buildAction]`, `[catalog.ts:actionParamsSchema]`).
 - Parameters are re-validated against the catalog on every transition; preconditions are re-checked before execution and execution is refused if prior state changed (`[executor.ts:executeAction]`).
 - Class 1 needs `remediation:approve`; class 2 needs `remediation:approve_high` from two distinct approvers, never the proposer; AI and MCP proposals cannot be approved by their proposer (`[executor.ts:approveAction]`).
 - SQL runs only with the connection's dedicated remediation credential, with no fallback to the read credential (`[store.ts:getCredential]`, `[executor.ts:executeAction]`).

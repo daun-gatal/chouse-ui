@@ -29,6 +29,7 @@ describe("actionParamsSchema", () => {
   it("accepts every catalog type with valid parameters", () => {
     const samples: Record<string, unknown> = {
       kill_query: { queryId: "7f3a-e1" },
+      kill_mutation: { database: "shop", table: "orders", mutationId: "mutation_4.txt" },
       pause_scheduled_job: { jobId: "job-1" },
       resume_scheduled_job: { jobId: "job-1" },
       delay_scheduled_job: { jobId: "job-1", until: 1_800_000_000_000 },
@@ -94,6 +95,41 @@ describe("buildAction", () => {
     const built = buildAction({ type: "delay_scheduled_job", jobId: "j1", until: 1_800_000_000_000 });
     expect(built.statements).toEqual([]);
     expect(built.internal).toEqual({ kind: "job_delay", jobId: "j1", until: 1_800_000_000_000 });
+  });
+});
+
+describe("kill_mutation", () => {
+  const sample = { type: "kill_mutation", database: "shop", table: "orders", mutationId: "mutation_4.txt" } as const;
+
+  it("accepts MergeTree and Replicated mutation ids and nothing that could leave the string literal", () => {
+    expect(actionParamsSchema.safeParse(sample).success).toBe(true);
+    expect(actionParamsSchema.safeParse({ ...sample, mutationId: "0000000012" }).success).toBe(true);
+    for (const mutationId of ["", "x' OR 1=1", "mutation_4.txt'--", "a b", "m\\", "a;b", "x".repeat(129)]) {
+      expect(actionParamsSchema.safeParse({ ...sample, mutationId }).success).toBe(false);
+    }
+    expect(actionParamsSchema.safeParse({ ...sample, database: "shop' OR '1'='1" }).success).toBe(false);
+    expect(actionParamsSchema.safeParse({ ...sample, table: "orders; DROP TABLE x" }).success).toBe(false);
+    expect(actionParamsSchema.safeParse({ type: "kill_mutation", database: "shop", table: "orders" }).success).toBe(false);
+    // Strict: no extra key (a cluster, a second condition) rides along.
+    expect(actionParamsSchema.safeParse({ ...sample, cluster: "main" }).success).toBe(false);
+  });
+
+  it("kills exactly one mutation of one table, on this shard only, as a high-impact action", () => {
+    const built = buildAction(sample);
+    expect(built.statements).toEqual(["KILL MUTATION WHERE database = 'shop' AND table = 'orders' AND mutation_id = 'mutation_4.txt'"]);
+    expect(built.statements[0]).not.toContain("ON CLUSTER");
+    expect(built).toMatchObject({ approvalClass: 2, windowOnly: false, rollback: null, internal: null });
+    expect(built.verification).toEqual({
+      description: "The mutation is no longer unfinished",
+      sql: "SELECT count() AS value FROM system.mutations WHERE database = 'shop' AND table = 'orders' AND mutation_id = 'mutation_4.txt' AND NOT is_done",
+      comparator: "eq",
+      threshold: 0,
+      withinSeconds: 120,
+    });
+    expect(built.preview).toContain("already rewrote stay rewritten");
+    expect(built.preview).toContain("one shard (its replica set)");
+    expect(REQUIRED_GRANTS.kill_mutation).toContain("SELECT on system.mutations");
+    expect(CONTEXT_ONLY_TYPES.has("kill_mutation")).toBe(false);
   });
 });
 

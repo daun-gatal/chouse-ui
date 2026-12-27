@@ -15,7 +15,7 @@ import { checkedOf, validateQueryAccess } from "../../middleware/dataAccess";
 import { getUserPermissions, getUserRoles } from "../../rbac/services/rbac";
 import { SYSTEM_ROLES } from "../../rbac/schema/base";
 import { AppError } from "../../types";
-import { executorForConnection, personActor, type Actor } from "../chExecutor";
+import { classifyClickHouseError, connectionConfig, executorForConnection, personActor, type Actor } from "../chExecutor";
 import * as store from "./store";
 import {
   buildExecutableQuery,
@@ -233,6 +233,33 @@ function notificationText(job: ScheduledQueryRow, run: { status: SqStatus; messa
   return lines.join("\n");
 }
 
+/** What decides the wording of a ClickHouse refusal: the connection's kind and its stored login. */
+export interface FailureContext {
+  mode?: string;
+  login?: string;
+}
+
+/**
+ * What a failed run records and notifies: for a missing grant or a read-only
+ * refusal, the same wording the editor gives (it names the grant ClickHouse
+ * asked for and who can give it); any other failure keeps its own text.
+ */
+export function runFailureMessage(err: unknown, context: FailureContext = {}): string {
+  const classified = classifyClickHouseError(err, context);
+  if (classified) return classified.message;
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Best-effort: a failure is still recorded, in the shared-login wording, when the connection cannot be read. */
+async function failureContext(connectionId: string): Promise<FailureContext> {
+  try {
+    const config = await connectionConfig(connectionId);
+    return { mode: config.identity?.mode, login: config.username };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Execute one run end-to-end: record `running`, run the read-only SELECT (or the
  * engine-generated materialize write), finalize, and — on a success→failure or
@@ -319,7 +346,8 @@ export async function execute(job: ScheduledQueryRow, opts: ExecuteOptions): Pro
     status = "success";
   } catch (err) {
     status = "error";
-    message = err instanceof Error ? err.message : String(err);
+    const raw = err instanceof Error ? err.message : String(err);
+    message = runFailureMessage(err, await failureContext(job.connectionId));
     // Best-effort real cancellation (the abort only drops the socket).
     if (client) {
       try {
@@ -328,7 +356,8 @@ export async function execute(job: ScheduledQueryRow, opts: ExecuteOptions): Pro
         /* best-effort */
       }
     }
-    logger.warn({ module: "ScheduledQueries", jobId: job.id, runId, err: message }, "Scheduled query run failed");
+    // The log keeps ClickHouse's own text; the run row and notifications get the reworded one.
+    logger.warn({ module: "ScheduledQueries", jobId: job.id, runId, err: raw }, "Scheduled query run failed");
     // A failed REPLAY only records its run row — re-checking history must never
     // mark the promise unknown or open execution incidents (ADR 0007).
     if (job.kind === "data_health_check" && !opts.replay) {

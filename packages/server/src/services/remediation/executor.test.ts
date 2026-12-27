@@ -64,6 +64,23 @@ describe("remediation lifecycle", () => {
     expect((await approveAction(action.id, approver2, "cli", null)).action.status).toBe("approved");
   });
 
+  it("kill_mutation: two approvers other than the proposer, no rollback, and no run without the remediation credential", async () => {
+    const params = { type: "kill_mutation", database: "shop", table: "orders", mutationId: "mutation_4.txt" };
+    await expect(proposeAction({ connectionId: "conn-1", params: { ...params, mutationId: "x' OR 1=1" }, proposedBy: proposer.id, proposedSource: "user" })).rejects.toBeInstanceOf(RemediationError);
+    const action = await proposeAction({ connectionId: "conn-1", params, proposedBy: approver.id, proposedSource: "user" });
+    expect(action).toMatchObject({ approvalClass: 2, windowOnly: false, rollbackSql: null, incidentId: null, notebookId: null });
+    expect(action.previewSql).toBe("KILL MUTATION WHERE database = 'shop' AND table = 'orders' AND mutation_id = 'mutation_4.txt'");
+    await expect(approveAction(action.id, lowApprover, "ui", null)).rejects.toThrow("remediation:approve_high");
+    // A person with approve_high still cannot approve their own kill.
+    await expect(approveAction(action.id, approver, "ui", null)).rejects.toThrow("proposer cannot approve");
+    const other: Actor = { id: "low-1", roles: ["custom"], permissions: ["remediation:approve_high"] };
+    expect((await approveAction(action.id, approver2, "ui", null)).action.status).toBe("proposed");
+    expect((await approveAction(action.id, other, "ui", null)).action.status).toBe("approved");
+    await expect(executeAction(action.id)).rejects.toThrow();
+    expect((await store.getAction(action.id))?.status).toBe("failed");
+    await expect(rollbackAction(action.id, approver)).rejects.toThrow("nothing to roll back");
+  });
+
   it("executes internal job actions, verifies them and rolls back", async () => {
     const jobId = await job();
     const action = await proposeAction({ connectionId: "conn-1", params: { type: "pause_scheduled_job", jobId }, proposedBy: approver.id, proposedSource: "user" });

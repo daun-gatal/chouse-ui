@@ -11,10 +11,12 @@
 
 import { z } from "zod";
 
+import { quoteStringLiteral } from "../../utils/sqlIdentifier";
 import { ROLLUP_AGGREGATES, ROLLUP_OPS, type RollupAggregate } from "../dashboards/rollup";
 
 export const ACTION_TYPES = [
   "kill_query",
+  "kill_mutation",
   "pause_scheduled_job",
   "resume_scheduled_job",
   "delay_scheduled_job",
@@ -39,6 +41,8 @@ const expression = z.string().trim().min(1).max(500).regex(/^[A-Za-z0-9_\s().,+\
 
 export const actionParamsSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("kill_query"), queryId: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_\-:.]+$/) }),
+  // ClickHouse names a mutation `mutation_<n>.txt` (MergeTree) or a zero-padded number (Replicated*); nothing else is accepted.
+  z.object({ type: z.literal("kill_mutation"), database: ident, table: ident, mutationId: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_.\-]+$/, "Not a mutation id") }).strict(),
   z.object({ type: z.literal("pause_scheduled_job"), jobId: z.string().min(1).max(64) }),
   z.object({ type: z.literal("resume_scheduled_job"), jobId: z.string().min(1).max(64) }),
   z.object({ type: z.literal("delay_scheduled_job"), jobId: z.string().min(1).max(64), until: z.number().int().positive() }),
@@ -288,6 +292,20 @@ export function buildAction(params: ActionParams, prior: PriorState = {}): Built
         verification: { description: "The query is no longer running", sql: `SELECT count() AS value FROM system.processes WHERE query_id = ${quoteString(params.queryId)}`, comparator: "eq", threshold: 0, withinSeconds: 60 },
         internal: null,
       };
+    case "kill_mutation": {
+      // Matched by value in system.mutations, so all three are string literals. No ON CLUSTER:
+      // a mutation id exists on one shard (its replica set) only, and the same id elsewhere is another mutation.
+      const where = `database = ${quoteStringLiteral(params.database)} AND table = ${quoteStringLiteral(params.table)} AND mutation_id = ${quoteStringLiteral(params.mutationId)}`;
+      return {
+        statements: [`KILL MUTATION WHERE ${where}`],
+        preview: `Kill mutation ${params.mutationId} of ${params.database}.${params.table}. Parts it already rewrote stay rewritten; a mutation id belongs to one shard (its replica set), so this stops it only there`,
+        rollback: null,
+        approvalClass: 2,
+        windowOnly: false,
+        verification: { description: "The mutation is no longer unfinished", sql: `SELECT count() AS value FROM system.mutations WHERE ${where} AND NOT is_done`, comparator: "eq", threshold: 0, withinSeconds: 120 },
+        internal: null,
+      };
+    }
     case "pause_scheduled_job":
       return { statements: [], preview: `Pause scheduled job ${params.jobId}`, rollback: null, approvalClass: 1, windowOnly: false, verification: { description: "The job is paused", sql: null, comparator: "eq", threshold: 1, withinSeconds: 5 }, internal: { kind: "job_pause", jobId: params.jobId } };
     case "resume_scheduled_job":
@@ -433,6 +451,7 @@ export function compare(value: number, comparator: VerificationSpec["comparator"
 /** Which ClickHouse grants the remediation credential needs per action type (shown in the UI). */
 export const REQUIRED_GRANTS: Record<ActionType, string | null> = {
   kill_query: "KILL QUERY",
+  kill_mutation: "the ALTER privilege of the mutation's own command on the table (ALTER UPDATE, ALTER DELETE, …); SELECT on system.mutations",
   pause_scheduled_job: null,
   resume_scheduled_job: null,
   delay_scheduled_job: null,

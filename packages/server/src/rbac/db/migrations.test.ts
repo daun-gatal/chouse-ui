@@ -18,7 +18,7 @@ import { closeDatabase, getDatabaseType } from "./index";
 import { runMigrations, MIGRATIONS, APP_VERSION } from "./migrations";
 import * as h from "./migrationTestHarness";
 import { RBAC_TABLES, dropRbacTables } from "./reset";
-import { OBSERVE_TABLE_NAMES } from "./observeSchema";
+import { OBSERVE_TABLE_NAMES, USAGE_CPU_COLUMN } from "./observeSchema";
 import { AI_REGISTRY_TABLE_NAMES } from "./aiRegistrySchema";
 import { AI_USAGE_INDEX_NAMES, AI_USAGE_TABLE_NAMES } from "./aiUsageSchema";
 import { DASHBOARD_INDEX_NAMES, DASHBOARD_TABLE_NAMES } from "./dashboardsSchema";
@@ -578,6 +578,11 @@ const VERSION_CHECKS: Record<string, () => Promise<void>> = {
     }
     const personal = await h.rawAll(sql`SELECT COUNT(*) AS n FROM rbac_clickhouse_connections WHERE impersonation_role IS NOT NULL OR identity_mode = 'personal'`);
     expect(Number(personal[0]?.n ?? 0)).toBe(0);
+  },
+  "1.79.0": async () => {
+    // Usage cost: CPU seconds per rollup row. NOT NULL with a default, so rows from before it read as 0.
+    expect(await h.columnExists(USAGE_CPU_COLUMN.table, USAGE_CPU_COLUMN.name)).toBe(true);
+    expect(await h.columnIsNullable(USAGE_CPU_COLUMN.table, USAGE_CPU_COLUMN.name)).toBe(false);
   },
 };
 
@@ -1764,6 +1769,45 @@ for (const dialect of DIALECTS) {
       const rows = await h.rawAll(sql`SELECT identity_mode, impersonation_role FROM rbac_clickhouse_connections WHERE id = 'c-shared'`);
       expect(rows[0]).toMatchObject({ identity_mode: "personal", impersonation_role: "chouse_impersonate" });
       expect(await h.rowCount("rbac_clickhouse_bindings")).toBe(1);
+      expect((await runMigrations({ skipSeed: true })).migrationsApplied).toEqual([]);
+    });
+  });
+
+  // 1.79.0: usage rollups gain cpu_seconds. Rows from before it keep their
+  // figures and read as 0 CPU seconds, so they add no CPU cost.
+  describe(`migrations · usage rollup CPU seconds upgrade [${dialect}]`, () => {
+    beforeAll(async () => {
+      await h.freshDatabase(dialect, pg);
+      await runMigrations({ skipSeed: true, through: "1.78.0" });
+      expect(await h.columnExists(USAGE_CPU_COLUMN.table, USAGE_CPU_COLUMN.name)).toBe(false);
+      await h.rawRun(sql`INSERT INTO obs_usage_rollups (connection_id, database_name, table_name, principal_kind, principal_id, day, reads, read_bytes, filter_columns)
+        VALUES ('conn-1', 'shop', 'orders', 'user', 'u-1', 1700000000000, 7, 2048.5, '{}')`);
+      await runMigrations({ skipSeed: true });
+    }, 60_000);
+
+    it("keeps existing rollups, with no CPU time recorded", async () => {
+      const rows = await h.rawAll(sql`SELECT reads, read_bytes, cpu_seconds FROM obs_usage_rollups WHERE connection_id = 'conn-1'`);
+      expect(rows).toHaveLength(1);
+      expect(Number(rows[0].reads)).toBe(7);
+      expect(Number(rows[0].read_bytes)).toBe(2048.5);
+      expect(Number(rows[0].cpu_seconds)).toBe(0);
+    });
+
+    it("stores fractional CPU seconds and defaults a new row to 0", async () => {
+      await h.rawRun(sql`UPDATE obs_usage_rollups SET cpu_seconds = cpu_seconds + ${12.25} WHERE connection_id = 'conn-1'`);
+      await h.rawRun(sql`INSERT INTO obs_usage_rollups (connection_id, database_name, table_name, principal_kind, principal_id, day)
+        VALUES ('conn-1', 'shop', 'orders', '_filters', '*', 0)`);
+      const rows = await h.rawAll(sql`SELECT principal_kind, cpu_seconds FROM obs_usage_rollups WHERE connection_id = 'conn-1' ORDER BY principal_kind`);
+      expect(rows.map((r) => [String(r.principal_kind), Number(r.cpu_seconds)])).toEqual([["_filters", 0], ["user", 12.25]]);
+    });
+
+    it("is idempotent when re-run and keeps what was collected since", async () => {
+      const migration = MIGRATIONS.find((m) => m.version === "1.79.0")!;
+      const { getDatabase } = await import("./index");
+      await migration.up(getDatabase());
+      await migration.up(getDatabase());
+      const rows = await h.rawAll(sql`SELECT cpu_seconds FROM obs_usage_rollups WHERE connection_id = 'conn-1' AND principal_kind = 'user'`);
+      expect(Number(rows[0].cpu_seconds)).toBe(12.25);
       expect((await runMigrations({ skipSeed: true })).migrationsApplied).toEqual([]);
     });
   });

@@ -176,25 +176,10 @@ export interface MergeMetrics {
 }
 
 /**
- * Per-table parts-pressure row — the insert-vs-merge race behind the "too many
- * parts" failure mode. `max_parts_in_partition` is the value ClickHouse compares
- * against `parts_threshold` (parts_to_throw_insert). `eta_minutes` projects when
- * the worst partition crosses the threshold; -1 means converging (not at risk).
+ * Per-table parts-pressure row. Defined next to the query that produces it so
+ * the Metrics page and the fleet snapshot share one shape.
  */
-export interface PartsPressureRow {
-  database: string;
-  table: string;
-  active_parts: number;
-  max_parts_in_partition: number;
-  rows: number;
-  bytes: number;
-  merges_running: number;
-  insert_parts_per_min: number;
-  merge_parts_per_min: number;
-  parts_threshold: number;
-  net_parts_per_min: number;
-  eta_minutes: number;
-}
+export type { PartsPressureRow, PartsPressureState, InsertSizes, NodeRead } from "../services/partsPressure";
 
 /**
  * Read-only estimate of what an ALTER … UPDATE/DELETE mutation would cost,

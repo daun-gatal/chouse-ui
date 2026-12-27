@@ -21,8 +21,11 @@ import {
   requirePermission,
   requireAnyPermission,
   getRbacUser,
+  isAdmin,
 } from "../rbac/middleware/rbacAuth";
-import { PERMISSIONS, AUDIT_ACTIONS } from "../rbac/schema/base";
+import { PERMISSIONS, AUDIT_ACTIONS, SYSTEM_ROLES } from "../rbac/schema/base";
+import { extractTokenFromHeader } from "../rbac/services/jwt";
+import { loadBriefing } from "../services/chobi/briefingCache";
 import { createAuditLogWithContext } from "../rbac/services/rbac";
 import {
   getUserConnections,
@@ -42,6 +45,7 @@ import {
 import { AppError } from "../types";
 import { logger } from "../utils/logger";
 import { sendTestAlert } from "../services/fleetAlerter";
+import { SnapshotTableGate, snapshotRows, type SnapshotRow as SnapshotDataRow } from "../services/fleetSnapshotAccess";
 import {
   loadRawAlertConfig,
   saveRawAlertConfig,
@@ -106,6 +110,29 @@ async function assertConnectionAccess(
   }
 }
 
+/**
+ * The gate every snapshot payload leaves through: a non-admin is shown only
+ * the tables their data access rules allow, and other people's statement and
+ * error text only with `query:history:view:all` (see services/fleetSnapshotAccess.ts).
+ * A scoped token is never treated as an administrator, as in the briefing.
+ */
+function snapshotGate(c: Context): SnapshotTableGate {
+  const admin = isAdmin(c) && c.get("tokenScoped") !== true;
+  // The rule of `routes/observe/access.ts:canSeeAllQueryText`, from the permissions this credential holds.
+  const allQueryText = admin || (c.get("rbacPermissions") ?? []).includes(PERMISSIONS.QUERY_HISTORY_VIEW_ALL);
+  return new SnapshotTableGate({ userId: getRbacUser(c).sub, admin, allQueryText });
+}
+
+/** A stored payload as rows; null when it is not valid JSON. */
+function parsePayload(payload: string | null): SnapshotDataRow[] | null {
+  if (!payload) return [];
+  try {
+    return snapshotRows(JSON.parse(payload));
+  } catch {
+    return null;
+  }
+}
+
 fleet.post("/query", zValidator("json", fleetQuerySchema), async (c) => {
   const { connectionId, metric } = c.req.valid("json");
   const user = getRbacUser(c);
@@ -119,7 +146,13 @@ fleet.post("/query", zValidator("json", fleetQuerySchema), async (c) => {
       metric as (typeof FLEET_METRIC_KEYS)[number],
       serviceActor("fleet-metrics", user.sub),
     );
-    return c.json({ success: true, data: result });
+    const shown = await snapshotGate(c).visible(connectionId, metric, result.data);
+    return c.json({
+      success: true,
+      data: shown.hiddenRows > 0
+        ? { ...result, data: shown.data, rows: shown.data.length, hiddenRows: shown.hiddenRows }
+        : { ...result, data: shown.data },
+    });
   } catch (err) {
     // Permission / not-found errors come through as AppError — let them
     // bubble so the middleware translates to the proper HTTP code.
@@ -232,12 +265,17 @@ async function fetchLatestSnapshots(
  *           summary?:        { data: Row[], error: null | string },
  *           longest_query?:  { data: Row[], error: null | string },
  *           last_exception?: { data: Row[], error: null | string },
+ *           parts_pressure?: { data: Row[], error: null | string, hiddenRows?: number },
  *         },
  *       }
  *     ],
  *     workerEnabled: boolean,            // hint for the stale-banner logic
  *     pollIntervalSeconds: number,
  *   }
+ *
+ * A non-admin gets only the `parts_pressure` rows of tables their data access
+ * rules allow (`hiddenRows` counts the rest), and `summary.max_lag_replica` is
+ * null with `max_lag_replica_hidden: true` when its table may not be shown.
  */
 fleet.get("/snapshots", async (c) => {
   const user = getRbacUser(c);
@@ -253,11 +291,12 @@ fleet.get("/snapshots", async (c) => {
       capturedAt: number;
       metrics: Record<
         string,
-        { data: Record<string, unknown>[]; error: string | null }
+        { data: Record<string, unknown>[]; error: string | null; hiddenRows?: number }
       >;
     }
   >();
 
+  const gate = snapshotGate(c);
   for (const r of rows) {
     let entry = byConnection.get(r.connection_id);
     if (!entry) {
@@ -269,20 +308,19 @@ fleet.get("/snapshots", async (c) => {
       byConnection.set(r.connection_id, entry);
     }
     entry.capturedAt = Math.max(entry.capturedAt, r.captured_at);
-    let parsed: Record<string, unknown>[] = [];
-    if (r.payload) {
-      try {
-        parsed = JSON.parse(r.payload);
-      } catch {
-        // Malformed payload — surface as a parse error.
-        entry.metrics[r.metric] = {
-          data: [],
-          error: "Snapshot payload is corrupt",
-        };
-        continue;
-      }
+    const parsed = parsePayload(r.payload);
+    if (parsed === null) {
+      // Malformed payload — surface as a parse error.
+      entry.metrics[r.metric] = {
+        data: [],
+        error: "Snapshot payload is corrupt",
+      };
+      continue;
     }
-    entry.metrics[r.metric] = { data: parsed, error: r.error };
+    const shown = await gate.visible(r.connection_id, r.metric, parsed);
+    entry.metrics[r.metric] = shown.hiddenRows > 0
+      ? { data: shown.data, error: r.error, hiddenRows: shown.hiddenRows }
+      : { data: shown.data, error: r.error };
   }
 
   const pollIntervalSeconds = Number(
@@ -301,6 +339,28 @@ fleet.get("/snapshots", async (c) => {
         : 30,
     },
   });
+});
+
+/**
+ * GET /api/fleet/briefing — what needs attention across the caller's
+ * connections, for the strip at the top of /fleet. The same data-built
+ * briefing Chobi's Now tab shows (no model call), served without `ai:chat` so
+ * the Fleet page works where AI is not set up. Each source behind it is read
+ * as the caller, so the answer holds only what they could open themselves.
+ */
+fleet.get("/briefing", requirePermission(PERMISSIONS.FLEET_VIEW), async (c) => {
+  const user = getRbacUser(c);
+  const token = extractTokenFromHeader(c.req.header("Authorization"));
+  if (!token) throw AppError.unauthorized("Sign in again to load the briefing.");
+  const briefing = await loadBriefing({
+    userId: user.sub,
+    permissions: c.get("rbacPermissions") ?? [],
+    superAdmin: user.roles.includes(SYSTEM_ROLES.SUPER_ADMIN),
+    admin: isAdmin(c) && c.get("tokenScoped") !== true,
+    token,
+    fresh: c.req.query("fresh") === "1",
+  });
+  return c.json({ success: true, data: briefing });
 });
 
 const historyQuerySchema = z.object({
@@ -356,14 +416,12 @@ fleet.get("/history", zValidator("query", bulkHistoryQuerySchema), async (c) => 
   // Group rows by connection.
   const byConn = new Map<string, { connectionId: string; rows: { capturedAt: number; data: unknown[]; error: string | null }[] }>();
   for (const id of ids) byConn.set(id, { connectionId: id, rows: [] });
+  const gate = snapshotGate(c);
   for (const r of rows) {
     const entry = byConn.get(r.connection_id);
     if (!entry) continue;
-    let data: unknown[] = [];
-    if (r.payload) {
-      try { data = JSON.parse(r.payload); } catch { data = []; }
-    }
-    entry.rows.push({ capturedAt: r.captured_at, data, error: r.error });
+    const shown = await gate.visible(r.connection_id, metric, parsePayload(r.payload) ?? []);
+    entry.rows.push({ capturedAt: r.captured_at, data: shown.data, error: r.error });
   }
 
   return c.json({
@@ -411,6 +469,12 @@ fleet.get(
       LIMIT ${limit}
     `;
     const rows = await selectRaw<SnapshotRow>(stmt);
+    const gate = snapshotGate(c);
+    const shownRows: Array<{ capturedAt: number; metric: FleetMetric; data: SnapshotDataRow[]; error: string | null }> = [];
+    for (const r of rows) {
+      const shown = await gate.visible(connectionId, r.metric, parsePayload(r.payload) ?? []);
+      shownRows.push({ capturedAt: r.captured_at, metric: r.metric as FleetMetric, data: shown.data, error: r.error });
+    }
 
     return c.json({
       success: true,
@@ -418,14 +482,7 @@ fleet.get(
         connectionId,
         from: fromTs,
         to: toTs,
-        rows: rows.map((r) => ({
-          capturedAt: r.captured_at,
-          metric: r.metric as FleetMetric,
-          data: r.payload ? (() => {
-            try { return JSON.parse(r.payload); } catch { return []; }
-          })() : [],
-          error: r.error,
-        })),
+        rows: shownRows,
       },
     });
   },
