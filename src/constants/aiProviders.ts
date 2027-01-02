@@ -22,6 +22,7 @@ export const PROVIDER_TYPES = [
   'fireworks',
   'together',
   'openrouter',
+  'aiapi-network',
 ] as const;
 
 export type ProviderType = typeof PROVIDER_TYPES[number];
@@ -47,6 +48,7 @@ export function formatProviderType(type: ProviderType): string {
     'fireworks': 'Fireworks AI',
     'together': 'Together AI',
     'openrouter': 'OpenRouter',
+    'aiapi-network': 'AI API (aiapi.network)',
   };
   return formatMap[type] || type;
 }
@@ -79,6 +81,7 @@ export const PROVIDER_REQUIREMENTS: Record<ProviderType, ProviderRequirements> =
   'fireworks': { requiresBaseUrl: false, requiresApiKey: true },
   'together': { requiresBaseUrl: false, requiresApiKey: true },
   'openrouter': { requiresBaseUrl: false, requiresApiKey: true },
+  'aiapi-network': { requiresBaseUrl: false, requiresApiKey: true },
 };
 
 /** Placeholder shown for the Base URL field where a preset/default exists. */
@@ -89,4 +92,5 @@ export const PROVIDER_BASE_URL_PLACEHOLDERS: Partial<Record<ProviderType, string
   'fireworks': 'https://api.fireworks.ai/inference/v1 (default)',
   'together': 'https://api.together.xyz/v1 (default)',
   'openrouter': 'https://openrouter.ai/api/v1 (default)',
+  'aiapi-network': 'https://api.aiapi.network/v1 (default)',
 };

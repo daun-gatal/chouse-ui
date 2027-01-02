@@ -443,7 +443,7 @@ describe("parseBedrockCredentials", () => {
 });
 
 describe("initializeDeepAgentModel · openai-compatible presets", () => {
-  const presets = ["fireworks", "together", "openrouter"] as const;
+  const presets = ["fireworks", "together", "openrouter", "aiapi-network"] as const;
 
   for (const preset of presets) {
     it(`${preset}: applies the preset base URL when none is stored`, () => {

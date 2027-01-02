@@ -150,6 +150,7 @@ export const PROVIDER_PARAM_KEYS: Record<ProviderType, readonly AiModelParamKey[
   'fireworks': OPENAI_FAMILY_KEYS,
   'together': OPENAI_FAMILY_KEYS,
   'openrouter': OPENAI_FAMILY_KEYS,
+  'aiapi-network': OPENAI_FAMILY_KEYS,
 };
 
 /** Provider-independent bounds (the widest any provider accepts). */
@@ -185,6 +186,7 @@ export const STOP_SEQUENCES_MAX: Record<ProviderType, number> = {
   'fireworks': 4,
   'together': 4,
   'openrouter': 4,
+  'aiapi-network': 4,
 };
 
 /**

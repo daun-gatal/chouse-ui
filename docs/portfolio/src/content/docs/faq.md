@@ -46,7 +46,7 @@ Only as you, and only as far as you allow. In [Chobi](/docs/chobi/)'s chat, CHou
 Investigations stay read-only: the Doctor uses read-only queries (`readonly=1`, single `SELECT` on `system.*`), and fixes it drafts only run after people approve them — never by whoever submitted them. See [fixes with approval](/docs/data-incidents/#fixes-with-approval).
 
 **Which AI providers are supported?**
-OpenAI, Anthropic, Google, Azure OpenAI, Amazon Bedrock, Groq, Mistral, Cohere, xAI, DeepSeek, Cerebras, Fireworks, Together, OpenRouter, Ollama and any OpenAI-compatible server. See [AI models](/docs/ai-models/).
+OpenAI, Anthropic, Google, Azure OpenAI, Amazon Bedrock, Groq, Mistral, Cohere, xAI, DeepSeek, Cerebras, Fireworks, Together, OpenRouter, AI API (aiapi.network), Ollama and any OpenAI-compatible server. See [AI models](/docs/ai-models/).
 
 **Is AI required?**
 No. Everything except the AI features works without a model configured.

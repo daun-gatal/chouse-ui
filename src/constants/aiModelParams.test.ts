@@ -91,6 +91,7 @@ const EXPECTED_PROVIDER_TYPES = [
   'fireworks',
   'together',
   'openrouter',
+  'aiapi-network',
 ] as const;
 
 describe('validateAiModelParams (frontend mirror)', () => {

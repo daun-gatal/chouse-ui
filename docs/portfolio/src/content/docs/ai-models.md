@@ -22,7 +22,7 @@ Setup has three layers, one tab each:
 
 | Provider type | Needs |
 | --- | --- |
-| OpenAI, Anthropic, Google, Groq, Mistral, Cohere, xAI, DeepSeek, Cerebras, Fireworks, Together, OpenRouter | API key |
+| OpenAI, Anthropic, Google, Groq, Mistral, Cohere, xAI, DeepSeek, Cerebras, Fireworks, Together, OpenRouter, AI API (aiapi.network) | API key |
 | OpenAI-compatible | Base URL and API key (vLLM, LiteLLM, LM Studio, …) |
 | Azure OpenAI | Resource endpoint (`https://<resource>.openai.azure.com`) and API key; model IDs are your Azure deployment names |
 | Amazon Bedrock | AWS region, access key ID and secret access key |

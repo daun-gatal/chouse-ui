@@ -158,6 +158,7 @@ export const DEFAULT_BASE_URLS: Partial<Record<ProviderType, string>> = {
     'fireworks': "https://api.fireworks.ai/inference/v1",
     'together': "https://api.together.xyz/v1",
     'openrouter': "https://openrouter.ai/api/v1",
+    'aiapi-network': "https://api.aiapi.network/v1",
 };
 
 /** Azure ships no SDK-side default; requests fail without an api-version. */
@@ -454,6 +455,8 @@ const providerRegistry: Record<ProviderType, ProviderInitializer> = {
         buildOpenAiModel({ ...config, baseUrl: config.baseUrl || DEFAULT_BASE_URLS['together'] }, modelName),
     'openrouter': (config, modelName) =>
         buildOpenAiModel({ ...config, baseUrl: config.baseUrl || DEFAULT_BASE_URLS['openrouter'] }, modelName),
+    'aiapi-network': (config, modelName) =>
+        buildOpenAiModel({ ...config, baseUrl: config.baseUrl || DEFAULT_BASE_URLS['aiapi-network'] }, modelName),
 };
 
 /**

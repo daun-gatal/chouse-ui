@@ -23,7 +23,7 @@ The chat lives in [Chobi](/docs/chobi/) and talks to *CHouse Assistant*: it answ
 
 Models are configured in [AI models](/docs/ai-models/) (`ai_models:*` permissions):
 
-- OpenAI, Anthropic, Google, Azure OpenAI, AWS Bedrock, Groq, Mistral, Cohere, Ollama, xAI, DeepSeek, Cerebras, Fireworks, Together, OpenRouter
+- OpenAI, Anthropic, Google, Azure OpenAI, AWS Bedrock, Groq, Mistral, Cohere, Ollama, xAI, DeepSeek, Cerebras, Fireworks, Together, OpenRouter, AI API (aiapi.network)
 - **Any OpenAI-compatible API** works
 - Model parameters (temperature, max tokens) configurable per model — see the AI model params in the admin tab
 

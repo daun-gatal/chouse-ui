@@ -26,6 +26,7 @@ export const PROVIDER_TYPES = [
   'fireworks',
   'together',
   'openrouter',
+  'aiapi-network',
 ] as const;
 
 export type ProviderType = typeof PROVIDER_TYPES[number];
@@ -59,6 +60,7 @@ export const PROVIDER_REQUIREMENTS: Record<ProviderType, ProviderRequirements> =
   'fireworks': { requiresBaseUrl: false, requiresApiKey: true },
   'together': { requiresBaseUrl: false, requiresApiKey: true },
   'openrouter': { requiresBaseUrl: false, requiresApiKey: true },
+  'aiapi-network': { requiresBaseUrl: false, requiresApiKey: true },
 };
 
 /**

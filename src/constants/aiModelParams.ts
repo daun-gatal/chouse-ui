@@ -100,6 +100,7 @@ export const PROVIDER_PARAM_KEYS: Record<ProviderType, readonly AiModelParamKey[
   'fireworks': OPENAI_FAMILY_KEYS,
   'together': OPENAI_FAMILY_KEYS,
   'openrouter': OPENAI_FAMILY_KEYS,
+  'aiapi-network': OPENAI_FAMILY_KEYS,
 };
 
 export const PARAM_BOUNDS = {
@@ -134,6 +135,7 @@ export const STOP_SEQUENCES_MAX: Record<ProviderType, number> = {
   'fireworks': 4,
   'together': 4,
   'openrouter': 4,
+  'aiapi-network': 4,
 };
 
 export const EXTRA_BLOCKED_KEYS = [
@@ -344,6 +346,7 @@ export const REASONING_EFFORT_OPTIONS: Record<ProviderType, readonly ReasoningEf
   'fireworks': OPENAI_EFFORTS,
   'together': OPENAI_EFFORTS,
   'openrouter': OPENAI_EFFORTS,
+  'aiapi-network': OPENAI_EFFORTS,
 };
 
 export const VERBOSITY_OPTIONS: readonly Verbosity[] = ['low', 'medium', 'high'];

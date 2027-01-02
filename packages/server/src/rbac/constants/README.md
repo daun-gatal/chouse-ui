@@ -8,7 +8,7 @@ used by the AI provider/model routes and services.
 
 ## Interface
 - `aiProviders.ts`
-  - `[aiProviders.ts:PROVIDER_TYPES]` / `[aiProviders.ts:ProviderType]` - 16 providers (`openai`, `anthropic`, `google`, `openai-compatible`, `azure-openai`, `groq`, `mistral`, `cohere`, `ollama`, `xai`, `deepseek`, `cerebras`, `bedrock`, `fireworks`, `together`, `openrouter`).
+  - `[aiProviders.ts:PROVIDER_TYPES]` / `[aiProviders.ts:ProviderType]` - 17 providers (`openai`, `anthropic`, `google`, `openai-compatible`, `azure-openai`, `groq`, `mistral`, `cohere`, `ollama`, `xai`, `deepseek`, `cerebras`, `bedrock`, `fireworks`, `together`, `openrouter`, `aiapi-network`).
   - `[aiProviders.ts:PROVIDER_REQUIREMENTS]` / `[aiProviders.ts:ProviderRequirements]` - `requiresBaseUrl` / `requiresApiKey` per provider.
   - `[aiProviders.ts:isValidProviderType]` - type guard.
 - `aiModelParams.ts`
