@@ -5,15 +5,6 @@
 #
 # Grype has no expiry field. Review each entry on the same date as its
 # .trivyignore expiry and remove it as soon as the fix lands.
-ignore:
-  # braces 3.0.3 - High - stack-exhaustion DoS via deeply nested brace patterns.
-  # No patched release exists upstream. Only reachable through the AI agent's
-  # model-generated glob patterns.
-  - vulnerability: GHSA-vfj7-8cjw-p6xm
-    package:
-      name: braces
-      type: npm
-  - vulnerability: CVE-2026-93687
-    package:
-      name: braces
-      type: npm
+#
+# No exceptions at present.
+ignore: []
