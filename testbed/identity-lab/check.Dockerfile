@@ -1,6 +1,6 @@
 # Builds the CLI from this working tree and runs check.ts against the lab
 # (scripts/e2e-identity-surfaces.sh). Build context: the repository root.
-FROM golang:1.23-alpine AS cli
+FROM golang:1.26-alpine AS cli
 WORKDIR /src
 COPY cli ./cli
 RUN cd cli && CGO_ENABLED=0 go build -o /out/chouse ./cmd/chouse

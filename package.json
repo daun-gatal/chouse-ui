@@ -129,7 +129,7 @@
     "lodash": "^4.18.1",
     "dompurify": "^3.5.0",
     "picomatch": "^4.0.4",
-    "ws": "^8.23.0",
+    "ws": "^8.23.4",
     "cross-spawn": "^7.1.0",
     "uuid": "^11.1.1",
     "proxy-addr": "^2.0.8",
@@ -153,10 +153,10 @@
     "body-parser": "^2.4.0",
     "ip-address": "^10.7.4",
     "@apidevtools/json-schema-ref-parser": {
-      "js-yaml": "^4.3.2"
+      "js-yaml": "~4.3.3"
     },
     "@eslint/eslintrc": {
-      "js-yaml": "^4.3.2"
+      "js-yaml": "~4.3.3"
     }
   }
 }
